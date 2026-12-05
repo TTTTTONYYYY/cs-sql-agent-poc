@@ -1,0 +1,366 @@
+chat_visit:
+  name: 智能 IM
+  grain: 一行一次 AI 会话，渠道已归类，人工 IM 工单不混入请求数
+  fields:
+    visit_day: TEXT
+    market: TEXT
+    channel: TEXT
+    customer_msgs: INTEGER
+    escalated: INTEGER
+    vote: INTEGER
+    self_service: INTEGER
+  dimensions:
+  - market
+  - channel
+  metrics:
+    requests:
+      name: 请求量
+      kind: count
+      date: visit_day
+      filter: '1'
+      numerator: '1'
+    served:
+      name: 接待率
+      kind: rate
+      date: visit_day
+      filter: '1'
+      numerator: CASE WHEN customer_msgs > 0 THEN 1 ELSE 0 END
+      denominator: '1'
+    resolved:
+      name: 解决率
+      kind: rate
+      date: visit_day
+      filter: customer_msgs > 0
+      numerator: CASE WHEN escalated = 0 THEN 1 ELSE 0 END
+      denominator: '1'
+    self_service:
+      name: 自助服务使用量
+      kind: count
+      date: visit_day
+      filter: '1'
+      numerator: CASE WHEN self_service = 1 THEN 1 ELSE 0 END
+    csat:
+      name: 参评好评率
+      kind: rate
+      date: visit_day
+      filter: vote IN (0,1)
+      numerator: CASE WHEN vote = 1 THEN 1 ELSE 0 END
+      denominator: '1'
+support_case:
+  name: 智能工单
+  grain: 一行一张工单。flow 取 solved、handoff、eligible 或 none；handoff_kind 取 active、unable
+    或 other
+  fields:
+    opened_at: TEXT
+    survey_at: TEXT
+    market: TEXT
+    topic: TEXT
+    creator: TEXT
+    campaign: TEXT
+    flow: TEXT
+    handoff_kind: TEXT
+    stars: INTEGER
+    closed: INTEGER
+    participation: TEXT
+    first_public_at: TEXT
+  dimensions:
+  - market
+  - topic
+  metrics:
+    routed:
+      name: 分流率
+      kind: rate
+      date: opened_at
+      filter: creator = 'customer' AND campaign <> 'review'
+      numerator: CASE WHEN flow IN ('solved','handoff','eligible') THEN 1 ELSE 0 END
+      denominator: '1'
+    solved:
+      name: AI 解决率
+      kind: rate
+      date: opened_at
+      filter: creator = 'customer' AND campaign <> 'review' AND flow IN ('solved','handoff','eligible')
+      numerator: CASE WHEN flow = 'solved' THEN 1 ELSE 0 END
+      denominator: '1'
+    served:
+      name: 接待率
+      kind: rate
+      date: opened_at
+      filter: creator = 'customer' AND campaign <> 'review' AND flow IN ('solved','handoff','eligible')
+      numerator: CASE WHEN (flow = 'solved' OR (flow = 'handoff' AND handoff_kind
+        IN ('active','unable'))) THEN 1 ELSE 0 END
+      denominator: '1'
+    assist:
+      name: 辅助率
+      kind: rate
+      date: opened_at
+      filter: creator = 'customer' AND campaign <> 'review' AND flow IN ('solved','handoff','eligible')
+      numerator: CASE WHEN flow = 'handoff' AND handoff_kind = 'active' THEN 1 ELSE
+        0 END
+      denominator: '1'
+    csat:
+      name: 独立解决好评率
+      kind: rate
+      date: survey_at
+      filter: creator = 'customer' AND campaign <> 'review' AND flow = 'solved' AND
+        stars BETWEEN 1 AND 5
+      numerator: CASE WHEN stars >= 4 THEN 1 ELSE 0 END
+      denominator: '1'
+    volume:
+      name: 预测输入工单创建量
+      kind: count
+      date: opened_at
+      filter: creator='customer' AND topic IN ('general','technical')
+      numerator: '1'
+service_request:
+  name: RMA
+  grain: 一行一张已提交且未废弃的服务单。首响时间依次取首任务开始、首任务完成、进入处理。耗时单位秒
+  fields:
+    submitted_at: TEXT
+    market: TEXT
+    service_type: TEXT
+    first_reply_sec: INTEGER
+    total_sec: INTEGER
+    first_task_sec: INTEGER
+    finished: INTEGER
+  dimensions:
+  - market
+  - service_type
+  metrics:
+    reply12:
+      name: 12小时首响率
+      kind: rate
+      date: submitted_at
+      filter: '1'
+      numerator: CASE WHEN first_reply_sec BETWEEN 0 AND 43200 THEN 1 ELSE 0 END
+      denominator: '1'
+    reply24:
+      name: 24小时首响率
+      kind: rate
+      date: submitted_at
+      filter: '1'
+      numerator: CASE WHEN first_reply_sec BETWEEN 0 AND 86400 THEN 1 ELSE 0 END
+      denominator: '1'
+    closed10:
+      name: 十日闭环率
+      kind: rate
+      date: submitted_at
+      filter: '1'
+      numerator: CASE WHEN finished = 1 AND total_sec BETWEEN 0 AND 864000 THEN 1
+        ELSE 0 END
+      denominator: '1'
+    net5:
+      name: 五日净闭环率
+      kind: rate
+      date: submitted_at
+      filter: service_type = 'exchange'
+      numerator: CASE WHEN finished = 1 AND total_sec - first_task_sec BETWEEN 0 AND
+        432000 THEN 1 ELSE 0 END
+      denominator: '1'
+return_case:
+  name: 退货申请
+  grain: 一行一张有效申请，已剔除软删除。退款字段取申请对应最新订单快照，按更新时间和唯一键降序去重
+  fields:
+    applied_at: TEXT
+    reviewed_at: TEXT
+    paid_at: TEXT
+    market: TEXT
+    stage: INTEGER
+    paid_amount: REAL
+    failed: INTEGER
+  dimensions:
+  - market
+  - stage
+  metrics:
+    approved:
+      name: 审核通过率
+      kind: rate
+      date: applied_at
+      filter: reviewed_at IS NOT NULL
+      numerator: CASE WHEN stage <> 3 THEN 1 ELSE 0 END
+      denominator: '1'
+    shipped:
+      name: 客户寄回率
+      kind: rate
+      date: applied_at
+      filter: reviewed_at IS NOT NULL AND stage <> 3
+      numerator: CASE WHEN stage IN (4,5,6,7,8,9) THEN 1 ELSE 0 END
+      denominator: '1'
+    received:
+      name: 收货率
+      kind: rate
+      date: applied_at
+      filter: stage IN (4,5,6,7,8,9)
+      numerator: CASE WHEN stage IN (5,6,7,8,9) THEN 1 ELSE 0 END
+      denominator: '1'
+    accepted:
+      name: 验收通过率
+      kind: rate
+      date: applied_at
+      filter: stage IN (5,6,7,8,9)
+      numerator: CASE WHEN stage IN (6,8,9) THEN 1 ELSE 0 END
+      denominator: '1'
+    refund:
+      name: 退款总金额
+      kind: amount
+      date: paid_at
+      filter: failed = 0 AND paid_amount IS NOT NULL
+      numerator: paid_amount
+    audit_hours:
+      name: 平均审核小时
+      kind: avg
+      date: applied_at
+      filter: applied_at IS NOT NULL AND reviewed_at IS NOT NULL AND julianday(reviewed_at) >= julianday(applied_at)
+      numerator: (julianday(reviewed_at)-julianday(applied_at))*24
+      denominator: '1'
+repair_job:
+  name: 寄修 KPI
+  grain: 一行一个寄修单；完工时效按收货至回寄算，按回寄日期归期
+  fields:
+    created_at: TEXT
+    received_at: TEXT
+    shipped_at: TEXT
+    market: TEXT
+    channel: TEXT
+  dimensions:
+  - market
+  - channel
+  metrics:
+    within72:
+      name: 72小时内完成率
+      kind: rate
+      date: shipped_at
+      filter: received_at IS NOT NULL
+      numerator: CASE WHEN (julianday(shipped_at)-julianday(received_at))*24<=72 THEN
+        1 ELSE 0 END
+      denominator: '1'
+    days5to7:
+      name: 超过5至7日完成量
+      kind: count
+      date: shipped_at
+      filter: received_at IS NOT NULL
+      numerator: CASE WHEN (julianday(shipped_at)-julianday(received_at))*24>120 AND
+        (julianday(shipped_at)-julianday(received_at))*24<=168 THEN 1 ELSE 0 END
+    over7:
+      name: 超过7日完成量
+      kind: count
+      date: shipped_at
+      filter: received_at IS NOT NULL
+      numerator: CASE WHEN (julianday(shipped_at)-julianday(received_at))*24>168 THEN
+        1 ELSE 0 END
+analysis_case:
+  name: AI 日志解读
+  grain: 一行一张有解析记录的工单，以首次解析时间归期；成功为曾经成功，反馈取最新有效反馈
+  fields:
+    parsed_at: TEXT
+    market: TEXT
+    device_family: TEXT
+    ever_success: INTEGER
+    viewed: INTEGER
+    last_vote: TEXT
+  dimensions:
+  - market
+  - device_family
+  metrics:
+    success:
+      name: 至少一次解析成功量
+      kind: count
+      date: parsed_at
+      filter: '1'
+      numerator: CASE WHEN ever_success=1 THEN 1 ELSE 0 END
+    views:
+      name: 有查看记录量
+      kind: count
+      date: parsed_at
+      filter: '1'
+      numerator: CASE WHEN viewed=1 THEN 1 ELSE 0 END
+    useful:
+      name: 最新反馈有用量
+      kind: count
+      date: parsed_at
+      filter: '1'
+      numerator: CASE WHEN last_vote='useful' THEN 1 ELSE 0 END
+followup_event:
+  name: 催单时长
+  grain: 一行一次催单，已剔除已关闭工单。first_public_at 为同工单催单后最早的服务端公开回复，无回复保留空值
+  fields:
+    raised_at: TEXT
+    first_public_at: TEXT
+    market: TEXT
+    topic: TEXT
+  dimensions:
+  - market
+  - topic
+  metrics:
+    delay:
+      name: 平均催单响应小时
+      kind: avg
+      date: raised_at
+      filter: raised_at IS NOT NULL AND first_public_at IS NOT NULL AND julianday(first_public_at) >= julianday(raised_at)
+      numerator: (julianday(first_public_at)-julianday(raised_at))*24
+      denominator: '1'
+    pending:
+      name: 未回复催单量
+      kind: count
+      date: raised_at
+      filter: '1'
+      numerator: CASE WHEN first_public_at IS NULL THEN 1 ELSE 0 END
+public_reply:
+  name: AI 客服效果
+  grain: 一行一次对外服务端回复，已排除删除记录、系统账号、机器人通知和内部备注
+  fields:
+    sent_at: TEXT
+    market: TEXT
+    topic: TEXT
+    speaker: TEXT
+    closed: INTEGER
+  dimensions:
+  - market
+  - topic
+  metrics:
+    share:
+      name: 已关闭工单 AI 回复占比
+      kind: rate
+      date: sent_at
+      filter: closed=1 AND speaker IN ('ai','staff')
+      numerator: CASE WHEN speaker='ai' THEN 1 ELSE 0 END
+      denominator: '1'
+call_contact:
+  name: 国内电话
+  grain: 一行一通电话，等待单位秒；进线、20秒接起、排队分别判断
+  fields:
+    started_at: TEXT
+    market: TEXT
+    direction: TEXT
+    queued: INTEGER
+    connected: INTEGER
+    wait_sec: INTEGER
+    end_reason: TEXT
+  dimensions:
+  - market
+  - direction
+  metrics:
+    requests:
+      name: 服务请求量
+      kind: count
+      date: started_at
+      filter: '1'
+      numerator: CASE WHEN direction='inbound' THEN 1 ELSE 0 END
+    pickup:
+      name: 接待量
+      kind: count
+      date: started_at
+      filter: '1'
+      numerator: CASE WHEN queued=1 AND connected=1 THEN 1 ELSE 0 END
+    fast:
+      name: 20秒内接起量
+      kind: count
+      date: started_at
+      filter: '1'
+      numerator: CASE WHEN queued=1 AND connected=1 AND wait_sec<20 THEN 1 ELSE 0
+        END
+    queue:
+      name: 排队量
+      kind: count
+      date: started_at
+      filter: '1'
+      numerator: CASE WHEN queued=1 AND wait_sec>20 THEN 1 ELSE 0 END
