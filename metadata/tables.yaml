@@ -1,0 +1,320 @@
+tables:
+  dwd_im_session:
+    domain: AI智能客服
+    business_meaning: 智能 IM（在线对话框）会话明细表，记录每次会话的渠道、用户与 AI 消息交互次数、转人工情况及评价。
+    grain: 一行代表一次 IM 会话（session_id 粒度）
+    refresh_mode: T-1 增量表（按 dt 分区，每天产出前一日会话数据；已排除混入旧看板的人工 IM 工单）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 已按 session_id 聚合去重，无主键重复；但包含约 30% 用户消息数为 0 的秒退空会话。
+    mandatory_filters:
+      - "若统计接待量、解决率或平均消息数，必须限定 user_msg_cnt > 0（剔除秒退空会话）"
+    pitfalls:
+      - "请求量统计全部会话，但解决率的分母只能是有效对话（user_msg_cnt > 0），严禁直接用 COUNT(*)"
+      - "参评好评率分母仅限有评价会话（rating IS NOT NULL）"
+    columns:
+      - name: session_id
+        type: STRING
+        meaning: 会话唯一主键
+      - name: dt
+        type: STRING
+        meaning: 会话发生日期分区（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: channel_code
+        type: STRING
+        meaning: 咨询渠道编码
+        enums: "app=移动端App, web=官网Web, hms=生态渠道"
+      - name: user_msg_cnt
+        type: INT
+        meaning: 用户发送消息条数（0 表示触发入口后秒退的空会话）
+      - name: ai_msg_cnt
+        type: INT
+        meaning: AI 机器人回复消息条数
+      - name: is_transfer_human
+        type: INT
+        meaning: 是否转人工标志
+        enums: "1=已转人工, 0=未转人工"
+      - name: transfer_type
+        type: STRING
+        meaning: 转人工触发方
+        enums: "none=未转人工, ai_active=AI主动转接, user_manual=用户主动点击"
+      - name: rating
+        type: STRING
+        meaning: 会话结束评价结果（未评价为 NULL）
+        enums: "like=点赞好评, dislike=点踩差评"
+
+  dwd_ticket_base:
+    domain: AI智能客服
+    business_meaning: 智能工单主表，记录工单创建来源、业务主题、AI 分流/介入状态及用户满意度评价。
+    grain: 一行代表一张工单（ticket_id 粒度）
+    refresh_mode: T-1 增量表（按 dt 分区；eval_date 可能跨月晚于工单创建日期）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 已聚合到 ticket_id 粒度，但包含客服/系统代建单及差评专项单。
+    mandatory_filters:
+      - "统计用户侧智能工单指标时，必须过滤 create_role = 'user' AND scenario <> 'bad_review'"
+      - "计算 AI 介入相关比率时，分母需排除 ai_status IN ('NO_AI') 与 NULL"
+    pitfalls:
+      - "工单分流率、AI 解决率按创建日期 dt 统计；而 CSAT 好评率必须按评价提交日期 eval_date 统计"
+      - "CSAT 好评率仅统计 ai_status = 'AI_SOLVED' 且 csat_score IS NOT NULL 的工单"
+      - "注意区分 subject 仅在工单预测输入统计中限定 ('GENERAL', 'TECH')"
+    columns:
+      - name: ticket_id
+        type: STRING
+        meaning: 工单唯一主键
+      - name: dt
+        type: STRING
+        meaning: 工单创建日期（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: subject
+        type: STRING
+        meaning: 工单业务主题分类
+        enums: "GENERAL=通用售后咨询, TECH=技术故障排障"
+      - name: create_role
+        type: STRING
+        meaning: 工单创建角色
+        enums: "user=终端用户创建, agent=客服代建, system=系统自动生成"
+      - name: scenario
+        type: STRING
+        meaning: 业务场景标识
+        enums: "after_order=下单后帮助, tech_help=技术支持, bad_review=差评专项"
+      - name: ai_status
+        type: STRING
+        meaning: AI 客服处理状态（空值归为无需处理）
+        enums: "AI_SOLVED=AI独立解决, AI_HANDOFF=AI转人工, AI_ROUTED=仅分流未完整接待, NO_AI=未触发AI"
+      - name: handoff_reason
+        type: STRING
+        meaning: AI 转人工原因（仅 ai_status='AI_HANDOFF' 时有值）
+        enums: "ai_active=AI主动转人工(算AI辅助), ai_unable=AI无法处理"
+      - name: csat_score
+        type: INT
+        meaning: 满意度评分（1~5 分，未评价为 NULL；4~5 分为好评）
+      - name: eval_date
+        type: STRING
+        meaning: 满意度问卷提交日期（YYYY-MM-DD，未评价为 NULL）
+
+  dwd_ticket_reply:
+    domain: AI智能客服
+    business_meaning: 工单回复流水明细表，记录 AI 与人工坐席对工单的每一次公开回复或内部备注。
+    grain: 一行代表一条回复记录（reply_id 粒度，与 dwd_ticket_base 为 1:N 关系）
+    refresh_mode: T-1 增量表（按 reply_time 对应日期产出）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 同一工单存在多条回复（1:N）；与工单主表或催单表关联前，必须先过滤并按工单聚合或取最早/最新一条。
+    mandatory_filters:
+      - "is_private = 0  # 仅统计对外公开回复，严禁计入内部备注"
+      - "sender_role IN ('ai_agent', 'human_agent')  # 统计人机回复占比时必须排除 system_bot"
+    pitfalls:
+      - "不可直接与 dwd_ticket_base 或 dwd_reminder_record 裸 JOIN，否则行数成倍膨胀"
+    columns:
+      - name: reply_id
+        type: STRING
+        meaning: 回复记录主键
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID（外键 -> dwd_ticket_base.ticket_id）
+      - name: reply_time
+        type: TIMESTAMP
+        meaning: 回复发送时间（YYYY-MM-DD HH:MM:SS）
+      - name: sender_role
+        type: STRING
+        meaning: 发送方角色
+        enums: "ai_agent=AI智能客服, human_agent=人工坐席, system_bot=系统自动通知"
+      - name: is_private
+        type: INT
+        meaning: 是否内部备注标志
+        enums: "0=对外公开回复, 1=内部私有备注"
+
+  dwd_return_apply:
+    domain: 售后退货
+    business_meaning: 退货申请单主表，记录客户发起退货申请及审核、寄回、收货、验收全流程状态与节点时间。
+    grain: 一行代表一张退货申请单（apply_id 粒度）
+    refresh_mode: 全量表（无日期分区，T-1 更新当前最新状态，需注意软删除标记）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 apply_id 唯一，但包含软删除记录（delete_flag=1）。
+    mandatory_filters:
+      - "delete_flag = 0  # 必须排除软删除的无效申请"
+    pitfalls:
+      - "漏斗各环节转化率分母必须是上一环节达标量（如寄回率分母为审核通过单），严禁全用总申请量"
+      - "audit_time / return_ship_time 等未到达环节为 NULL，计算平均耗时严禁使用 COALESCE(..., 0)"
+      - "与 dwd_return_order 关联时必须先对订单表去重，禁止直接 JOIN"
+    columns:
+      - name: apply_id
+        type: STRING
+        meaning: 退货申请单唯一主键
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: status
+        type: INT
+        meaning: 退货申请流转状态（注意：不同于 RMA 表的 status）
+        enums: "1=待审核, 2=待客户寄回, 3=驳回, 4=已寄出, 5=已收货, 6=验收通过退款中, 7=验收不通过, 8=已完成, 9=已关闭"
+      - name: apply_time
+        type: TIMESTAMP
+        meaning: 提交退货申请时间
+      - name: audit_time
+        type: TIMESTAMP
+        meaning: 审核完成时间（未审核为 NULL）
+        note: 计算平均审核耗时需保证 apply_time 和 audit_time 均非空，严禁填 0
+      - name: return_ship_time
+        type: TIMESTAMP
+        meaning: 客户实际寄出时间（未寄出为 NULL）
+      - name: delivery_time
+        type: TIMESTAMP
+        meaning: 仓库收货时间（未收货为 NULL）
+      - name: acceptance_time
+        type: TIMESTAMP
+        meaning: 仓库验收完成时间（未验收为 NULL）
+      - name: delete_flag
+        type: INT
+        meaning: 软删除标记
+        enums: "0=有效记录, 1=已软删除"
+
+  dwd_return_order:
+    domain: 售后退货
+    business_meaning: 退货订单与退款执行明细表，记录对应退货申请的物流执行单与实际退款金额、退款状态。
+    grain: 一行代表一条退货订单记录（return_order_id 粒度，与 dwd_return_apply 为 1:N 关系）
+    refresh_mode: 全量表（无日期分区，状态随退款进度更新）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一张退货申请单（apply_id）可能重开或多拆产生多条退货订单，直接按 apply_id 关联必然导致金额与行数膨胀；必须按 created_at DESC, return_order_id DESC 取 ROW_NUMBER() = 1 最新一条。
+    mandatory_filters:
+      - "统计成功退款总金额时，需限定 refund_failed = 0 AND refund_time IS NOT NULL"
+    pitfalls:
+      - "存在 1:N 重复历史快照，严禁不经 ROW_NUMBER() 去重直接与 dwd_return_apply JOIN"
+    columns:
+      - name: return_order_id
+        type: STRING
+        meaning: 退货订单主键
+      - name: apply_id
+        type: STRING
+        meaning: 关联退货申请单 ID（外键 -> dwd_return_apply.apply_id）
+      - name: created_at
+        type: TIMESTAMP
+        meaning: 退货订单创建时间（用于同 apply_id 去重排序）
+      - name: refund_amount
+        type: DECIMAL
+        meaning: 统一记账币种的实际退款金额
+      - name: refund_time
+        type: TIMESTAMP
+        meaning: 实际退款成功时间（未退款为 NULL）
+      - name: refund_failed
+        type: INT
+        meaning: 退款失败标记
+        enums: "0=正常/成功, 1=退款失败"
+
+  dwd_rma_base:
+    domain: 售后RMA
+    business_meaning: RMA 售后工单主表，记录退换货/补发类型、当前状态、提交时间及总处理时长。
+    grain: 一行代表一张 RMA 服务单（rma_id 粒度）
+    refresh_mode: T-1 全量快照表（按 dt 分区取最新快照；注意对比 NOW() 时效与 T-1 快照口径差异）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 在单个 dt 快照分区内 rma_id 唯一；跨分区查询必须限定 dt = 最新分区，否则整表翻倍。
+    mandatory_filters:
+      - "status NOT IN (1, 5)  # 必须排除待提交(1)与已废弃(5)单据"
+    pitfalls:
+      - "五日净闭环率不是自然日 5 天，而是总处理时长扣除首个发货任务耗时 <= 432000 秒（5 天），且仅针对 biz_type = 'return_exchange'"
+      - "未闭环单据 total_handle_sec 为 NULL，算平均处理时长严禁填 0"
+    columns:
+      - name: rma_id
+        type: STRING
+        meaning: RMA 服务单唯一主键
+      - name: dt
+        type: STRING
+        meaning: T-1 快照分区日期（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内(无退换货业务), OVERSEAS=海外"
+      - name: biz_type
+        type: STRING
+        meaning: RMA 业务分类
+        enums: "return_exchange=退换货, reship=补发"
+      - name: status
+        type: INT
+        meaning: RMA 单状态（注意：不同于退货申请表的 status）
+        enums: "1=待提交, 2=处理中, 3=已完成, 5=已废弃"
+      - name: submit_time
+        type: TIMESTAMP
+        meaning: 提交审核时间
+      - name: first_response_time
+        type: TIMESTAMP
+        meaning: 首次有效响应时间（未响应为 NULL）
+      - name: total_handle_sec
+        type: INT
+        meaning: 从提交到关单的总处理耗时（秒；未完成为 NULL）
+        note: 计算平均时长严禁 COALESCE(..., 0)
+      - name: complete_time
+        type: TIMESTAMP
+        meaning: 关单完成时间（未完成为 NULL）
+
+  dwd_rma_task:
+    domain: 售后RMA
+    business_meaning: RMA 子任务执行明细表，记录每张 RMA 单下的发货、审核等拆解任务及排序耗时。
+    grain: 一行代表一个子任务（task_id 粒度，与 dwd_rma_base 为 1:N 关系）
+    refresh_mode: 全量表（无日期分区，T-1 同步最新任务状态）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一张 RMA 单对应多个子任务（1:N）；计算首响或五日净闭环时，必须按 sort ASC 取 ROW_NUMBER() = 1 的首个任务后再与 dwd_rma_base 关联。
+    mandatory_filters: []
+    pitfalls:
+      - "严禁与 dwd_rma_base 直接裸 JOIN，否则一张 RMA 单会分裂成多行导致闭环率分母膨胀"
+    columns:
+      - name: task_id
+        type: STRING
+        meaning: 任务主键
+      - name: rma_id
+        type: STRING
+        meaning: 关联 RMA 单号（外键 -> dwd_rma_base.rma_id）
+      - name: sort
+        type: INT
+        meaning: 任务执行顺序号（1 为首个任务，升序排列）
+      - name: task_start_time
+        type: TIMESTAMP
+        meaning: 任务开始时间
+      - name: task_end_time
+        type: TIMESTAMP
+        meaning: 任务完成时间
+      - name: task_duration_sec
+        type: INT
+        meaning: 单个任务耗时（秒；用于净处理时长中扣除首个发货任务耗时）
+
+  dwd_reminder_record:
+    domain: 售后催单
+    business_meaning: 客户催单事件记录表，记录客户对在途工单发起催单的时间点。
+    grain: 一行代表一次催单事件（reminder_id 粒度；同一工单可多次催单）
+    refresh_mode: T-1 增量表（按 reminder_time 对应日期产出）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 同一个 ticket_id 可能产生多次催单事件；关联 dwd_ticket_reply 找首次公开回复时，必须按 reminder_id 分区并限定 reply_time >= reminder_time。
+    mandatory_filters:
+      - "ticket_status <> 'Closed'  # 已关闭工单不纳入催单响应统计"
+    pitfalls:
+      - "未收到回复的催单，响应时长保留为 NULL，求平均响应时长时严禁填 0"
+    columns:
+      - name: reminder_id
+        type: STRING
+        meaning: 催单事件主键
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID（外键 -> dwd_ticket_base.ticket_id）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: ticket_status
+        type: STRING
+        meaning: 催单时工单状态
+        enums: "Open=处理中, Resolved=已解决, Closed=已关闭"
+      - name: reminder_time
+        type: TIMESTAMP
+        meaning: 客户发起催单时间

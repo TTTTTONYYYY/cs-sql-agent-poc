@@ -1,0 +1,46 @@
+joins:
+  - id: return_apply_to_order
+    left_table: dwd_return_apply
+    right_table: dwd_return_order
+    join_key: apply_id
+    relation: "1:N"
+    business_meaning: 一张退货申请单因重开或拆单可能对应多条退货订单/退款快照，关联用于获取实际退款金额与退款状态。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_return_order！
+      必须先对 dwd_return_order 使用 CTE 按 apply_id 分组去重：
+      ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) = 1
+      然后再 LEFT JOIN 到 dwd_return_apply。
+
+  - id: rma_base_to_first_task
+    left_table: dwd_rma_base
+    right_table: dwd_rma_task
+    join_key: rma_id
+    relation: "1:N"
+    business_meaning: 一张 RMA 服务单包含多个串联任务，关联首个任务用于计算首响时间及扣除首个发货任务后的净处理时长。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_rma_task！
+      必须先对 dwd_rma_task 使用 CTE 按 rma_id 分组：
+      ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) = 1
+      仅取首个任务后再 LEFT JOIN 到 dwd_rma_base。
+
+  - id: ticket_base_to_reply
+    left_table: dwd_ticket_base
+    right_table: dwd_ticket_reply
+    join_key: ticket_id
+    relation: "1:N"
+    business_meaning: 一张智能工单包含多轮 AI 与人工客服回复记录，关联用于统计公开回复占比或首响时长。
+    sql_rule: |
+      严禁直接裸 JOIN 明细后对主表字段重复计数！
+      必须先在 CTE 中对 dwd_ticket_reply 过滤 is_private = 0（排除内部备注），
+      按 ticket_id 预聚合（如统计 AI 回复数、人工回复数或 MIN(reply_time)），再 LEFT JOIN dwd_ticket_base。
+
+  - id: reminder_to_first_public_reply
+    left_table: dwd_reminder_record
+    right_table: dwd_ticket_reply
+    join_key: ticket_id
+    relation: "1:N"
+    business_meaning: 为每次催单事件匹配催单发生之后客服或 AI 的首次对外公开回复，计算催单响应时长。
+    sql_rule: |
+      严禁直接按 ticket_id 裸 JOIN！
+      必须在关联条件中限定 r.is_private = 0 AND r.sender_role IN ('ai_agent', 'human_agent') AND r.reply_time >= rem.reminder_time，
+      并使用 ROW_NUMBER() OVER (PARTITION BY rem.reminder_id ORDER BY r.reply_time ASC) = 1 取催单后最早一条公开回复。

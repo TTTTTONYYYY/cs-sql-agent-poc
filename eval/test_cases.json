@@ -1,150 +1,75 @@
 {
-  "as_of": "2026-12-05",
-  "report_cases": [
+  "as_of": "2026-12-06",
+  "sql_cases": [
     {
-      "id": "R01",
-      "question": "2026年11月各渠道的智能 IM 解决率是多少？",
-      "metric": "chat_visit.resolved",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "channel",
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S01",
+      "question": "上个月各区域的 IM 解决率是多少？",
+      "expected_tables": ["dwd_im_session"],
+      "must_contain_all": ["user_msg_cnt", "is_transfer_human", "NULLIF"]
     },
     {
-      "id": "R02",
-      "question": "2026年11月国内和海外的智能工单 AI 解决率分别是多少？",
-      "metric": "support_case.solved",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "market",
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S02",
+      "question": "帮我查一下 2026 年 11 月国内和海外智能工单的分流率和 AI 解决率",
+      "expected_tables": ["dwd_ticket_base"],
+      "must_contain_all": ["create_role", "scenario", "AI_SOLVED", "NULLIF"]
     },
     {
-      "id": "R03",
-      "question": "2026年11月智能工单独立解决好评率是多少？",
-      "metric": "support_case.csat",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": null,
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S03",
+      "question": "统计 2026 年 11 月智能工单的好评率，按国内和海外分开看",
+      "expected_tables": ["dwd_ticket_base"],
+      "must_contain_all": ["eval_date", "AI_SOLVED", "csat_score", "NULLIF"]
     },
     {
-      "id": "R04",
-      "question": "2026年11月海外 RMA 五日净闭环率是多少？",
-      "metric": "service_request.net5",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "overseas",
-      "by": null,
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S04",
+      "question": "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额",
+      "expected_tables": ["dwd_return_apply", "dwd_return_order"],
+      "must_contain_all": ["delete_flag", "ROW_NUMBER", "refund_amount"]
     },
     {
-      "id": "R05",
-      "question": "2026年11月国内和海外的退货客户寄回率分别是多少？",
-      "metric": "return_case.shipped",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "market",
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S05",
+      "question": "我要分析上个月已审核退货申请的平均审核耗时（小时），按区域统计",
+      "expected_tables": ["dwd_return_apply"],
+      "must_contain_all": ["delete_flag", "audit_time", "apply_time"]
     },
     {
-      "id": "R06",
-      "question": "2026年11月按地区统计退货退款总金额是多少？",
-      "metric": "return_case.refund",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "market",
-      "period": null,
-      "expected_kind": "amount"
+      "id": "S06",
+      "question": "帮我导出一份 2026 年 11 月海外退换货 RMA 明细宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记",
+      "expected_tables": ["dwd_rma_base", "dwd_rma_task"],
+      "must_contain_all": ["status", "return_exchange", "ROW_NUMBER", "task_duration_sec"]
     },
     {
-      "id": "R07",
-      "question": "2026年11月各渠道寄修 72 小时内完成率是多少？",
-      "metric": "repair_job.within72",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "channel",
-      "period": null,
-      "expected_kind": "rate"
+      "id": "S07",
+      "question": "统计 2026 年 11 月未关闭工单的催单平均公开响应时长",
+      "expected_tables": ["dwd_reminder_record", "dwd_ticket_reply"],
+      "must_contain_all": ["is_private", "reminder_time", "ROW_NUMBER"]
     },
     {
-      "id": "R08",
-      "question": "2026年11月各产品系列 AI 日志解读至少一次解析成功量是多少？",
-      "metric": "analysis_case.success",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "device_family",
-      "period": null,
-      "expected_kind": "count"
-    },
-    {
-      "id": "R09",
-      "question": "2026年11月按主题统计平均催单响应小时是多少？",
-      "metric": "followup_event.delay",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "topic",
-      "period": null,
-      "expected_kind": "avg"
-    },
-    {
-      "id": "R10",
-      "question": "2026年11月已关闭工单 AI 回复占比按地区统计是多少？",
-      "metric": "public_reply.share",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "all",
-      "by": "market",
-      "period": null,
-      "expected_kind": "rate"
-    },
-    {
-      "id": "R11",
-      "question": "2026年11月国内电话 20 秒内接起量是多少？",
-      "metric": "call_contact.fast",
-      "start": "2026-11-01",
-      "end": "2026-12-01",
-      "region": "domestic",
-      "by": null,
-      "period": null,
-      "expected_kind": "count"
+      "id": "S08",
+      "question": "统计 2026 年 11 月 AI 客服与人工客服对外公开回复量占比",
+      "expected_tables": ["dwd_ticket_reply"],
+      "must_contain_all": ["is_private", "ai_agent", "human_agent", "NULLIF"]
     }
   ],
   "clarify_cases": [
     {
       "id": "C01",
       "question": "上个月的解决率是多少？",
-      "auto_reply": "智能工单",
-      "expected_metric": "support_case.solved"
+      "auto_reply": "智能工单 AI 解决率，按区域汇总"
     },
     {
       "id": "C02",
-      "question": "上个月的接待率是多少？",
-      "auto_reply": "智能 IM",
-      "expected_metric": "chat_visit.served"
+      "question": "帮我查下 2026 年 11 月退货单数量",
+      "auto_reply": "退货申请单量，按申请时间 apply_time 统计"
     }
   ],
   "unsupported_cases": [
     {
       "id": "U01",
-      "question": "上个月客服的在线工时和休息时长分别是多少？"
+      "question": "统计上个月客服排班的在线工时和休息时长"
     },
     {
       "id": "U02",
-      "question": "按商品 SKU 统计上个月的退货数量"
+      "question": "按商品 SKU 统计上个月的退货退款金额"
     }
   ]
 }

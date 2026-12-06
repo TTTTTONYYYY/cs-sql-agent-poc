@@ -1,0 +1,83 @@
+examples:
+  - title: 多指标组合 + 1:N 去重关联（退货漏斗、平均审核耗时与实际退款总额宽表）
+    question: 按区域统计 2026 年 11 月退货申请单的审核通过率、客户寄回率、平均审核耗时和实际退款总金额
+    query_type: multi_metric
+    rule_summary: 按 apply_time 筛选 2026-11 月有效申请(delete_flag=0)；dwd_return_order 先按 apply_id 取最新一条再去关联防膨胀；漏斗分母逐级取值；审核耗时不填 0。
+    sql: |
+      WITH latest_order AS (
+          SELECT
+              apply_id,
+              refund_amount,
+              refund_time,
+              refund_failed,
+              ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) AS rn
+          FROM dwd_return_order
+      )
+      SELECT
+          a.region,
+          COUNT(*) AS apply_cnt,
+          SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END) * 1.0
+              / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (2,3,4,5,6,7,8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,
+          SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (4,5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0
+              / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate,
+          AVG(CASE WHEN a.audit_time IS NOT NULL AND a.apply_time IS NOT NULL
+                   THEN (UNIX_TIMESTAMP(a.audit_time) - UNIX_TIMESTAMP(a.apply_time)) / 3600.0
+              END) AS avg_audit_hours,
+          SUM(CASE WHEN o.refund_failed = 0 AND o.refund_time IS NOT NULL THEN o.refund_amount ELSE 0 END) AS total_refund_amount
+      FROM dwd_return_apply a
+      LEFT JOIN latest_order o
+          ON a.apply_id = o.apply_id AND o.rn = 1
+      WHERE a.delete_flag = 0
+        AND a.apply_time >= '2026-11-01'
+        AND a.apply_time < '2026-12-01'
+      GROUP BY a.region;
+
+  - title: 多表关联明细数据集输出（RMA 退换货关联首任务净处理时长宽表）
+    question: 帮我生成一张 2026 年 11 月海外退换货 RMA 单据宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记
+    query_type: dataset
+    rule_summary: 取最新快照分区排除 status IN (1,5)，关联 dwd_rma_task 按 sort ASC 取首个任务，计算扣除首任务后的净处理时长与五日达标标记。
+    sql: |
+      WITH first_task AS (
+          SELECT
+              rma_id,
+              task_duration_sec,
+              ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) AS rn
+          FROM dwd_rma_task
+      )
+      SELECT
+          b.rma_id,
+          b.region,
+          b.status,
+          b.submit_time,
+          b.total_handle_sec,
+          t.task_duration_sec AS first_task_sec,
+          b.total_handle_sec - COALESCE(t.task_duration_sec, 0) AS net_handle_sec,
+          CASE WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000
+               THEN 1 ELSE 0 END AS is_5d_net_closed
+      FROM dwd_rma_base b
+      LEFT JOIN first_task t
+          ON b.rma_id = t.rma_id AND t.rn = 1
+      WHERE b.dt = '2026-12-05'
+        AND b.status NOT IN (1, 5)
+        AND b.region = 'OVERSEAS'
+        AND b.biz_type = 'return_exchange'
+        AND b.submit_time >= '2026-11-01'
+        AND b.submit_time < '2026-12-01';
+
+  - title: 时间轴隔离单指标查询（按评价日期统计工单 AI 好评率）
+    question: 统计 2026 年 11 月国内和海外智能工单 AI 独立解决的好评率
+    query_type: metric
+    rule_summary: 严格按评价提交日期 eval_date 过滤 2026-11 月，仅纳入用户创建、非差评专项、AI独立解决且有 1~5 分评价的工单。
+    sql: |
+      SELECT
+          region,
+          SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS ai_csat_rate,
+          COUNT(*) AS eval_cnt
+      FROM dwd_ticket_base
+      WHERE create_role = 'user'
+        AND scenario <> 'bad_review'
+        AND ai_status = 'AI_SOLVED'
+        AND csat_score BETWEEN 1 AND 5
+        AND eval_date >= '2026-11-01'
+        AND eval_date < '2026-12-01'
+      GROUP BY region;

@@ -53,7 +53,7 @@ def complete(messages):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=45) as response:
+        with urllib.request.urlopen(request, timeout=60) as response:
             data = json.load(response)
     except urllib.error.HTTPError as error:
         detail = ""

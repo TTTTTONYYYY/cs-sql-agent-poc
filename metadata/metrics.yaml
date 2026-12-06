@@ -1,0 +1,140 @@
+metrics:
+  - id: im_solve_rate
+    name: 智能 IM 解决率
+    aliases: ["IM解决率", "在线客服解决率", "在线会话解决率"]
+    domain: AI智能客服
+    dependent_tables: [dwd_im_session]
+    date_axis: dt
+    formula: "SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0)"
+    mandatory_conditions: ["user_msg_cnt > 0"]
+    pitfall_note: 分母只含用户发过消息的有效对话，严禁将 user_msg_cnt = 0 的空会话计入分母。
+
+  - id: ticket_ai_route_rate
+    name: 智能工单 AI 分流率
+    aliases: ["工单分流率", "AI分流率"]
+    domain: AI智能客服
+    dependent_tables: [dwd_ticket_base]
+    date_axis: dt
+    formula: "SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["create_role = 'user'", "scenario <> 'bad_review'"]
+    pitfall_note: 仅统计用户自主创建的非差评专项工单。
+
+  - id: ticket_ai_solve_rate
+    name: 智能工单 AI 解决率
+    aliases: ["工单解决率", "智能工单解决率", "AI独立解决率"]
+    domain: AI智能客服
+    dependent_tables: [dwd_ticket_base]
+    date_axis: dt
+    formula: "SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0)"
+    mandatory_conditions: ["create_role = 'user'", "scenario <> 'bad_review'", "ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED')"]
+    pitfall_note: 分母为分流给 AI 的请求量，严禁混入 NO_AI、NULL 及客服代建单。
+
+  - id: ticket_ai_csat_rate
+    name: 智能工单 AI 好评率
+    aliases: ["工单好评率", "智能工单满意度", "AI工单CSAT"]
+    domain: AI智能客服
+    dependent_tables: [dwd_ticket_base]
+    date_axis: eval_date
+    formula: "SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["create_role = 'user'", "scenario <> 'bad_review'", "ai_status = 'AI_SOLVED'", "csat_score BETWEEN 1 AND 5"]
+    pitfall_note: 必须按评价提交日期 eval_date 过滤时间，严禁按工单创建日期 dt；仅统计 AI 独立解决且已评价工单。
+
+  - id: ai_public_reply_share
+    name: AI 公开回复占比
+    aliases: ["AI回复占比", "人机回复比"]
+    domain: AI智能客服
+    dependent_tables: [dwd_ticket_reply]
+    date_axis: reply_time
+    formula: "SUM(CASE WHEN sender_role = 'ai_agent' THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN sender_role IN ('ai_agent', 'human_agent') THEN 1 ELSE 0 END), 0)"
+    mandatory_conditions: ["is_private = 0", "sender_role IN ('ai_agent', 'human_agent')"]
+    pitfall_note: 必须排除内部备注(is_private=1)与系统自动通知(system_bot)。
+
+  - id: return_audit_pass_rate
+    name: 退货审核通过率
+    aliases: ["审核通过率", "退货通过率"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply]
+    date_axis: apply_time
+    formula: "SUM(CASE WHEN status <> 3 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["delete_flag = 0", "audit_time IS NOT NULL", "status IN (2,3,4,5,6,7,8)"]
+    pitfall_note: 必须排除软删除与未审核单据。
+
+  - id: return_customer_ship_rate
+    name: 退货客户寄回率
+    aliases: ["客户寄回率", "寄回率"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply]
+    date_axis: apply_time
+    formula: "SUM(CASE WHEN status IN (4,5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["delete_flag = 0", "audit_time IS NOT NULL", "status <> 3"]
+    pitfall_note: 漏斗分母必须是“审核通过的单”，严禁偷懒用总申请单量当分母。
+
+  - id: return_receive_rate
+    name: 退货仓库收货率
+    aliases: ["收货率", "退货收货率"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply]
+    date_axis: apply_time
+    formula: "SUM(CASE WHEN status IN (5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["delete_flag = 0", "status IN (4,5,6,7,8,9)"]
+    pitfall_note: 漏斗分母必须是“已寄出单量”。
+
+  - id: return_accept_rate
+    name: 退货验收通过率
+    aliases: ["验收通过率", "验收率"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply]
+    date_axis: apply_time
+    formula: "SUM(CASE WHEN status IN (6,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["delete_flag = 0", "status IN (5,6,7,8,9)"]
+    pitfall_note: 漏斗分母必须是“已收货单量”。
+
+  - id: return_avg_audit_hours
+    name: 退货平均审核耗时
+    aliases: ["平均审核耗时", "审核时长"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply]
+    date_axis: apply_time
+    formula: "AVG((UNIX_TIMESTAMP(audit_time) - UNIX_TIMESTAMP(apply_time)) / 3600.0)"
+    mandatory_conditions: ["delete_flag = 0", "apply_time IS NOT NULL", "audit_time IS NOT NULL"]
+    pitfall_note: 严禁对空时间戳使用 COALESCE(..., 0) 填 0，会系统性拉低平均值。
+
+  - id: return_total_refund_amount
+    name: 退货总退款金额
+    aliases: ["总退款额", "退款金额", "实际退款总额"]
+    domain: 售后退货
+    dependent_tables: [dwd_return_apply, dwd_return_order]
+    date_axis: refund_time
+    formula: "SUM(o.refund_amount)"
+    mandatory_conditions: ["a.delete_flag = 0", "o.refund_failed = 0", "o.refund_time IS NOT NULL"]
+    pitfall_note: 必须先对 dwd_return_order 按 apply_id 取最新一条(ROW_NUMBER=1)再去关联，防止金额翻倍。
+
+  - id: rma_12h_first_resp_rate
+    name: RMA 12小时首响达标率
+    aliases: ["RMA首响率", "12h首响达标率"]
+    domain: 售后RMA
+    dependent_tables: [dwd_rma_base]
+    date_axis: submit_time
+    formula: "SUM(CASE WHEN first_response_time IS NOT NULL AND (UNIX_TIMESTAMP(first_response_time) - UNIX_TIMESTAMP(submit_time)) <= 43200 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["status NOT IN (1, 5)"]
+    pitfall_note: 分母包含所有已提交且未废弃单据（含未首响的单），严禁只拿已首响的单做分母。
+
+  - id: rma_5d_net_close_rate
+    name: RMA 五日净闭环率
+    aliases: ["五日净闭环率", "RMA五日达标率"]
+    domain: 售后RMA
+    dependent_tables: [dwd_rma_base, dwd_rma_task]
+    date_axis: submit_time
+    formula: "SUM(CASE WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
+    mandatory_conditions: ["b.status NOT IN (1, 5)", "b.biz_type = 'return_exchange'"]
+    pitfall_note: 需关联首任务表扣除首个发货任务耗时；此场景允许用 COALESCE(t.task_duration_sec, 0) 处理无首任务耗时，但严禁对 total_handle_sec 填 0。
+
+  - id: reminder_avg_response_hours
+    name: 催单平均公开响应时长
+    aliases: ["催单响应时长", "催单平均回复时间"]
+    domain: 售后催单
+    dependent_tables: [dwd_reminder_record, dwd_ticket_reply]
+    date_axis: reminder_time
+    formula: "AVG((UNIX_TIMESTAMP(r.reply_time) - UNIX_TIMESTAMP(rem.reminder_time)) / 3600.0)"
+    mandatory_conditions: ["rem.ticket_status <> 'Closed'", "r.is_private = 0", "r.reply_time >= rem.reminder_time"]
+    pitfall_note: 无公开回复的催单响应时长保留 NULL 不参与 AVG，严禁填 0。
