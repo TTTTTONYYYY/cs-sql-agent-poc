@@ -4,6 +4,7 @@ examples:
     query_type: multi_metric
     rule_summary: 按 apply_time 筛选 2026-11 月有效申请(delete_flag=0)；dwd_return_order 先按 apply_id 取最新一条再去关联防膨胀；漏斗分母逐级取值；审核耗时不填 0。
     sql: |
+      -- 1:N 去重：同一退货申请可能对应多条退货订单，取最新一条防金额膨胀
       WITH latest_order AS (
           SELECT
               apply_id,
@@ -18,8 +19,10 @@ examples:
           COUNT(*) AS apply_cnt,
           SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END) * 1.0
               / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (2,3,4,5,6,7,8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,
+          -- 漏斗分母限定为“已审核通过(status<>3)”的申请单
           SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (4,5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0
               / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate,
+          -- 缺失审核时间保持 NULL，避免拉低均值
           AVG(CASE WHEN a.audit_time IS NOT NULL AND a.apply_time IS NOT NULL
                    THEN (UNIX_TIMESTAMP(a.audit_time) - UNIX_TIMESTAMP(a.apply_time)) / 3600.0
               END) AS avg_audit_hours,
@@ -27,7 +30,7 @@ examples:
       FROM dwd_return_apply a
       LEFT JOIN latest_order o
           ON a.apply_id = o.apply_id AND o.rn = 1
-      WHERE a.delete_flag = 0
+      WHERE a.delete_flag = 0  -- 排除软删除记录
         AND a.apply_time >= '2026-11-01'
         AND a.apply_time < '2026-12-01'
       GROUP BY a.region;
@@ -37,6 +40,7 @@ examples:
     query_type: dataset
     rule_summary: 取最新快照分区排除 status IN (1,5)，关联 dwd_rma_task 按 sort ASC 取首个任务，计算扣除首任务后的净处理时长与五日达标标记。
     sql: |
+      -- 1:N 去重：仅取每个 RMA 单的第一个发货/处理任务
       WITH first_task AS (
           SELECT
               rma_id,
@@ -51,14 +55,15 @@ examples:
           b.submit_time,
           b.total_handle_sec,
           t.task_duration_sec AS first_task_sec,
+          -- 净处理时长 = 总耗时扣除首个任务耗时；<= 432000 秒(5天)记为达标
           b.total_handle_sec - COALESCE(t.task_duration_sec, 0) AS net_handle_sec,
           CASE WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000
                THEN 1 ELSE 0 END AS is_5d_net_closed
       FROM dwd_rma_base b
       LEFT JOIN first_task t
           ON b.rma_id = t.rma_id AND t.rn = 1
-      WHERE b.dt = '2026-12-05'
-        AND b.status NOT IN (1, 5)
+      WHERE b.dt = '2026-12-05'      -- 取最新 T-1 快照分区
+        AND b.status NOT IN (1, 5)   -- 排除待提交与废弃单
         AND b.region = 'OVERSEAS'
         AND b.biz_type = 'return_exchange'
         AND b.submit_time >= '2026-11-01'
@@ -78,6 +83,7 @@ examples:
         AND scenario <> 'bad_review'
         AND ai_status = 'AI_SOLVED'
         AND csat_score BETWEEN 1 AND 5
+        -- 满意度按问卷评价提交日 eval_date 归期，而非工单创建日 dt
         AND eval_date >= '2026-11-01'
         AND eval_date < '2026-12-01'
       GROUP BY region;
