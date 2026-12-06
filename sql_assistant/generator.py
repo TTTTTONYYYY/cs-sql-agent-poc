@@ -1,9 +1,43 @@
 """Single-pass SQL code generator with ambiguity clarification and static redline alerts."""
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 
 from .llm import complete, parse_json_object
-from .loader import build_system_prompt, load_bundle
+from .loader import ROOT, build_system_prompt, load_bundle
 from .redline_checker import check_sql_redlines
+
+
+def save_sql_draft(question, result, output_path=None, drafts_dir=None):
+    """Save generated SQL alongside explanation and checklist as a reviewable .sql draft file."""
+    if output_path and output_path != "auto":
+        target = Path(output_path)
+    else:
+        folder = Path(drafts_dir) if drafts_dir else ROOT / "drafts"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        qtype = result.get("query_type", "metric")
+        target = folder / f"{stamp}_{qtype}.sql"
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        f"-- 需求提问: {question}",
+        f"-- 生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"-- 查询类型: {result.get('query_type', '')} | 涉及表: {', '.join(result.get('tables_used', []))}",
+        f"-- 口径说明: {result.get('rule_summary', '')}",
+    ]
+    if result.get("review_checklist"):
+        lines.append("-- 人工复核清单:")
+        for idx, item in enumerate(result["review_checklist"], 1):
+            lines.append(f"--   {idx}. {item}")
+    if result.get("redline_alerts"):
+        lines.append("-- 红线风险提示（执行前请务必人工排查）:")
+        for alert in result["redline_alerts"]:
+            lines.append(f"--   ! {alert}")
+    lines.append("")
+    lines.append(result["sql"].rstrip())
+    lines.append("")
+
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return target
 
 
 def generate_sql(question, today=None, clarify_fn=input, bundle=None):

@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import date
 
-from .generator import generate_sql
+from .generator import generate_sql, save_sql_draft
 from .loader import inspect_prompt, load_bundle
 
 
@@ -32,6 +32,7 @@ def main():
     parser.add_argument("question", nargs="?", help="临时取数需求（中文自然语言）")
     parser.add_argument("--as-of", type=date.fromisoformat, default=date(2026, 12, 6), help="业务基准日期 YYYY-MM-DD")
     parser.add_argument("--show-prompt", action="store_true", help="查看实际发给大模型的纯文本元数据说明书（不含业务数据）")
+    parser.add_argument("--save", nargs="?", const="auto", default=None, help="将生成的 SQL 与口径注释保存为 .sql 草稿文件（可选填路径）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
     args = parser.parse_args()
 
@@ -52,10 +53,15 @@ def main():
             if question in ("退出", "quit", "exit"):
                 break
             result = generate_sql(question, today=args.as_of, bundle=bundle)
+            saved_path = save_sql_draft(question, result, output_path=args.save) if args.save else None
             if args.json:
+                if saved_path:
+                    result["saved_path"] = str(saved_path)
                 print(json.dumps(result, ensure_ascii=False, indent=2))
             else:
                 _print_result(result)
+                if saved_path:
+                    print(f"\n[草稿已保存] {saved_path}")
         except (EOFError, KeyboardInterrupt):
             print()
             return 1 if args.question else 0

@@ -113,7 +113,6 @@ def upsert_metric(
     dependent_tables,
     date_axis,
     formula,
-    aliases=None,
     mandatory_conditions=None,
     pitfall_note="",
     meta_dir=None,
@@ -126,7 +125,6 @@ def upsert_metric(
     entry = {
         "id": metric_id,
         "name": name,
-        "aliases": list(aliases or []),
         "domain": domain,
         "dependent_tables": list(dependent_tables),
         "date_axis": date_axis,
@@ -206,14 +204,13 @@ def interactive_cli():
             elif choice == "5":
                 mid = input("指标 ID（英文标识）：").strip()
                 mname = input("指标中文名：").strip()
-                aliases = [s.strip() for s in input("常见省略/口语叫法（用逗号隔开）：").split(",") if s.strip()]
                 domain = input("所属业务域：").strip()
                 deps = [s.strip() for s in input("依赖表名（用逗号隔开）：").split(",") if s.strip()]
                 daxis = input("统计日期轴字段：").strip()
                 formula = input("标准 SQL 计算公式：").strip()
                 conds = [s.strip() for s in input("必加前置条件（多个用 ; 隔开）：").split(";") if s.strip()]
                 note = input("避坑提示：").strip()
-                upsert_metric(mid, mname, domain, deps, daxis, formula, aliases, conds, note)
+                upsert_metric(mid, mname, domain, deps, daxis, formula, conds, note)
                 print(f"已保存指标 {mname}。")
             else:
                 print("无效选项，请重新输入。")

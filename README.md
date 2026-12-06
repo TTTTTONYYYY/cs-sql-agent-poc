@@ -1,6 +1,6 @@
 # 客服与售后自然语言 SQL 生成助理（Metadata-Driven Text-to-SQL PoC）
 
-> **项目说明**：本项目为我在**拓竹实习期间**所做自然语言取数工具的**脱敏后概念验证原型（PoC）**，编码阶段利用 **Cursor** 协助完成开发。原工具在真实工作场景中**不直连生产数仓执行**，而是读取人工维护的元数据配置生成高质量 SQL 代码，经分析师审核后手动复制到数仓运行；本仓库亦不连接任何真实数据库，仅依赖静态元数据结构与文本红线质检。  
+> **项目说明**：本项目为我在**拓竹实习期间**所做自然语言取数工具的**脱敏后概念验证原型（PoC）**，编码阶段利用 **Cursor** 协助完成开发。真实业务数仓涉及 **60~70+ 张表**，本仓库中的 8 张表、4 组血缘与 14 个指标仅为**脱敏代表性演示示例**；原工具在真实工作场景中**不直连生产数仓执行**，而是输出带注释的 SQL 代码与口径说明，经分析师审核后手动复制到数仓运行。  
 > 业务背景、五大痛点分析与产品边界请参阅：[项目落地方案.md](项目落地方案.md)。
 
 ---
@@ -29,20 +29,20 @@ flowchart TD
 
 ```text
 cs-sql-agent-poc/
-├── metadata/                       # 人工维护的结构化元数据（业务知识唯一真相源）
-│   ├── tables.yaml                 # 8 张表的业务含义、粒度、更新模式、去重说明、必加过滤与字段枚举
+├── metadata/                       # 人工维护的结构化元数据（演示集 8 表，真实可扩展至 60~70+ 表）
+│   ├── tables.yaml                 # 8 张演示表的业务含义、粒度、更新模式、去重说明、必加过滤与字段枚举
 │   ├── joins.yaml                  # 4 组 1:N 表间血缘关系与强制 ROW_NUMBER / 预聚合去重规范
-│   └── metrics.yaml                # 14 个核心指标公式、时间轴、口语别名(aliases)与避坑备注
+│   └── metrics.yaml                # 14 个核心指标公式、时间轴与避坑备注
 ├── prompts/                        # 显式 Prompt Engineering 规范层
-│   ├── system_prompt.md            # 四步思考链、SQL 代码风格硬性规定、6 条绝对红线与 JSON 输出协议
-│   └── few_shot_examples.yaml      # 3 条生产级精简 SQL 范例（多指标组合、1:N 宽表、评价日期轴）
+│   ├── system_prompt.md            # 四步思考链、SQL 代码风格与注释规定、6 条绝对红线与 JSON 输出协议
+│   └── few_shot_examples.yaml      # 3 条带中文注释的生产级精简 SQL 范例
 ├── sql_assistant/                  # 核心代码生成与元数据维护包
 │   ├── llm.py                      # .env 自动读取、temperature=0 请求与 Markdown JSON 容错解析
 │   ├── loader.py                   # 拼装纯文本 System Prompt（支持 --show-prompt 审查）
 │   ├── redline_checker.py          # 5 项硬红线静态风险扫描（命中时在输出中提示人工复核）
-│   ├── generator.py                # 主控流程：单轮生成 SQL + 歧义反问澄清（上限2轮）
+│   ├── generator.py                # 主控流程：单轮生成 SQL + 歧义反问 + 保存 .sql 草稿（save_sql_draft）
 │   ├── manage_meta.py              # 交互式中文菜单脚本：新增表、增改字段、配置关联与指标
-│   └── __main__.py                 # CLI 入口（单次提问 / 交互模式 / --show-prompt / --json）
+│   └── __main__.py                 # CLI 入口（单次/交互 / --show-prompt / --save / --json）
 ├── eval/                           # 离线校验与大模型端到端评测套件
 │   ├── test_cases.json             # 12 道贴近日常临时取数的评测集（8 生成 + 2 歧义 + 2 超限拒答）
 │   └── run_eval.py                 # 支持 --offline（零 API 费全量检查）与 --model（真实模型跑分）
@@ -95,13 +95,13 @@ python3 -m sql_assistant --show-prompt
    cp .env.example .env
    # 编辑 .env 填入 MODEL_BASE_URL / MODEL_NAME / MODEL_API_KEY
    ```
-2. 单次生成或进入交互模式（`llm.py` 自动读取 `.env`）：
+2. 单次生成、保存 `.sql` 草稿或进入交互模式（`llm.py` 自动读取 `.env`）：
    ```sh
-   # 示例 1：多指标组合 + 1:N 去重关联
-   python3 -m sql_assistant "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额"
+   # 示例 1：多指标组合 + 1:N 去重关联，并一键保存为 drafts/ 下的 .sql 草稿文件
+   python3 -m sql_assistant "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额" --save
 
-   # 示例 2：多表关联宽表数据集
-   python3 -m sql_assistant "帮我导出一份 2026 年 11 月海外退换货 RMA 明细宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记"
+   # 示例 2：多表关联宽表数据集并指定保存路径
+   python3 -m sql_assistant "帮我导出一份 2026 年 11 月海外退换货 RMA 明细宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记" --save drafts/rma_wide.sql
 
    # 示例 3：交互式多轮对话（支持歧义反问）
    python3 -m sql_assistant
@@ -118,3 +118,12 @@ python3 -m sql_assistant --show-prompt
 ```sh
 python3 -m sql_assistant.manage_meta
 ```
+
+---
+
+## 4. 待扩展方向（Roadmap）
+
+鉴于“一步到位的全流程自动化分析因串联步骤过多、误差逐级放大导致准确率下滑”，本项目聚焦先把第一步取数 SQL 做稳，后续按实际需求推进以下扩展：
+1. **分域按需路由加载**：面向真实生产 **60~70+ 张表** 规模时，前置轻量业务域路由，仅注入对应域的核心表与指标，防止上下文稀释；
+2. **指标 Owner 与变更追踪**：为每张表和指标增加业务负责人标识，辅助跨团队口径对齐；
+3. **SQL 引擎方言切换**：在配置中支持 Hive / Spark SQL 与 Presto 日期函数切换。

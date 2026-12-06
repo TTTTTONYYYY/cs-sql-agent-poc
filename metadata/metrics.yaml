@@ -1,7 +1,6 @@
 metrics:
   - id: im_solve_rate
     name: 智能 IM 解决率
-    aliases: ["IM解决率", "在线客服解决率", "在线会话解决率"]
     domain: AI智能客服
     dependent_tables: [dwd_im_session]
     date_axis: dt
@@ -11,7 +10,6 @@ metrics:
 
   - id: ticket_ai_route_rate
     name: 智能工单 AI 分流率
-    aliases: ["工单分流率", "AI分流率"]
     domain: AI智能客服
     dependent_tables: [dwd_ticket_base]
     date_axis: dt
@@ -21,7 +19,6 @@ metrics:
 
   - id: ticket_ai_solve_rate
     name: 智能工单 AI 解决率
-    aliases: ["工单解决率", "智能工单解决率", "AI独立解决率"]
     domain: AI智能客服
     dependent_tables: [dwd_ticket_base]
     date_axis: dt
@@ -31,7 +28,6 @@ metrics:
 
   - id: ticket_ai_csat_rate
     name: 智能工单 AI 好评率
-    aliases: ["工单好评率", "智能工单满意度", "AI工单CSAT"]
     domain: AI智能客服
     dependent_tables: [dwd_ticket_base]
     date_axis: eval_date
@@ -41,7 +37,6 @@ metrics:
 
   - id: ai_public_reply_share
     name: AI 公开回复占比
-    aliases: ["AI回复占比", "人机回复比"]
     domain: AI智能客服
     dependent_tables: [dwd_ticket_reply]
     date_axis: reply_time
@@ -51,7 +46,6 @@ metrics:
 
   - id: return_audit_pass_rate
     name: 退货审核通过率
-    aliases: ["审核通过率", "退货通过率"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
@@ -61,7 +55,6 @@ metrics:
 
   - id: return_customer_ship_rate
     name: 退货客户寄回率
-    aliases: ["客户寄回率", "寄回率"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
@@ -71,7 +64,6 @@ metrics:
 
   - id: return_receive_rate
     name: 退货仓库收货率
-    aliases: ["收货率", "退货收货率"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
@@ -81,7 +73,6 @@ metrics:
 
   - id: return_accept_rate
     name: 退货验收通过率
-    aliases: ["验收通过率", "验收率"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
@@ -91,7 +82,6 @@ metrics:
 
   - id: return_avg_audit_hours
     name: 退货平均审核耗时
-    aliases: ["平均审核耗时", "审核时长"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
@@ -101,7 +91,6 @@ metrics:
 
   - id: return_total_refund_amount
     name: 退货总退款金额
-    aliases: ["总退款额", "退款金额", "实际退款总额"]
     domain: 售后退货
     dependent_tables: [dwd_return_apply, dwd_return_order]
     date_axis: refund_time
@@ -111,7 +100,6 @@ metrics:
 
   - id: rma_12h_first_resp_rate
     name: RMA 12小时首响达标率
-    aliases: ["RMA首响率", "12h首响达标率"]
     domain: 售后RMA
     dependent_tables: [dwd_rma_base]
     date_axis: submit_time
@@ -121,7 +109,6 @@ metrics:
 
   - id: rma_5d_net_close_rate
     name: RMA 五日净闭环率
-    aliases: ["五日净闭环率", "RMA五日达标率"]
     domain: 售后RMA
     dependent_tables: [dwd_rma_base, dwd_rma_task]
     date_axis: submit_time
@@ -131,7 +118,6 @@ metrics:
 
   - id: reminder_avg_response_hours
     name: 催单平均公开响应时长
-    aliases: ["催单响应时长", "催单平均回复时间"]
     domain: 售后催单
     dependent_tables: [dwd_reminder_record, dwd_ticket_reply]
     date_axis: reminder_time

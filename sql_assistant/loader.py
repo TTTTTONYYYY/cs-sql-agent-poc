@@ -68,11 +68,10 @@ def _format_joins(joins):
 def _format_metrics(metrics):
     lines = ["## 官方业务指标字典（metrics.yaml）"]
     for item in metrics:
-        aliases = "、".join(item.get("aliases", []))
         deps = ", ".join(item.get("dependent_tables", []))
         conds = " AND ".join(item.get("mandatory_conditions", []))
         lines.append(
-            f"\n- **{item['name']}**（ID: `{item['id']}` | 常见简称: {aliases} | 所属域: {item.get('domain', '')}）\n"
+            f"\n- **{item['name']}**（ID: `{item['id']}` | 所属域: {item.get('domain', '')}）\n"
             f"  - 依赖表: `{deps}` | 统计时间轴: `{item.get('date_axis', '')}`\n"
             f"  - 官方公式: `{item.get('formula', '')}`\n"
             f"  - 必加条件: `{conds}`\n"

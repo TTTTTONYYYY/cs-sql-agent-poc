@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sql_assistant.generator import generate_sql  # noqa: E402
+from sql_assistant.generator import generate_sql, save_sql_draft  # noqa: E402
 from sql_assistant.llm import load_dotenv  # noqa: E402
 from sql_assistant.loader import build_system_prompt, load_bundle  # noqa: E402
 from sql_assistant.manage_meta import add_join, add_table, upsert_column, upsert_metric  # noqa: E402
@@ -129,7 +129,6 @@ def check_manage_meta_script():
             ["dwd_logistics_track"],
             "ship_date",
             "SUM(is_on_time) * 1.0 / NULLIF(COUNT(*), 0)",
-            aliases=["签收及时率"],
             mandatory_conditions=["is_valid = 1"],
             meta_dir=mdir,
         )
@@ -142,10 +141,31 @@ def check_manage_meta_script():
     print("[PASS] 元数据维护脚本闭环：新增表、更新字段、新增血缘、新增指标读写校验通过")
 
 
+def check_save_sql_draft():
+    """Verify --save writes a well-formed .sql draft file with comments and SQL body."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        sample_result = {
+            "query_type": "metric",
+            "tables_used": ["dwd_im_session"],
+            "rule_summary": "按 dt 过滤有效会话并计算未转人工占比",
+            "review_checklist": ["确认日期区间为左闭右开"],
+            "redline_alerts": [],
+            "sql": "SELECT region, COUNT(*) AS cnt FROM dwd_im_session WHERE user_msg_cnt > 0 GROUP BY region;",
+        }
+        saved = save_sql_draft("测试导出草稿", sample_result, drafts_dir=tmpdir)
+        assert saved.is_file() and saved.suffix == ".sql"
+        content = saved.read_text(encoding="utf-8")
+        assert "-- 需求提问: 测试导出草稿" in content
+        assert "-- 人工复核清单:" in content
+        assert "SELECT region, COUNT(*) AS cnt" in content
+    print("[PASS] SQL 草稿导出功能：生成的 .sql 文件含口径注释、复核清单与纯净 SQL")
+
+
 def run_offline():
     check_metadata_and_prompt()
     check_redlines()
     check_manage_meta_script()
+    check_save_sql_draft()
     print("\n全部离线自检通过。")
 
 
