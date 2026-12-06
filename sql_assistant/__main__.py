@@ -18,11 +18,13 @@ def _print_result(result):
         print("[人工复核清单]")
         for idx, item in enumerate(result["review_checklist"], 1):
             print(f"  {idx}. {item}")
+    if result["redline_alerts"]:
+        print("[红线风险提示（请人工复核）]")
+        for alert in result["redline_alerts"]:
+            print(f"  ! {alert}")
     if result["warnings"]:
         for warn in result["warnings"]:
             print(f"[提示] {warn}")
-    if result["repair_rounds"]:
-        print(f"[质检记录] 红线自检自动修正轮次：{result['repair_rounds']}")
 
 
 def main():

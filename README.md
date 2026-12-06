@@ -7,7 +7,7 @@
 
 ## 1. 技术架构与工作链路
 
-系统由**结构化元数据层（`metadata/`）**、**显式 Prompt Engineering 层（`prompts/`）**、**纯文本红线质检与反思闭环（`sql_assistant/`）**及**双模式评测套件（`eval/`）**四部分组成：
+系统由**结构化元数据层（`metadata/`）**、**显式 Prompt Engineering 层（`prompts/`）**、**静态红线风险扫描（`sql_assistant/`）**及**双模式评测套件（`eval/`）**四部分组成：
 
 ```mermaid
 flowchart TD
@@ -15,15 +15,13 @@ flowchart TD
     L --> M["3. 调用 LLM 生成结构化 JSON (llm.py + generator.py)"]
     M -->|提问含糊/跨场景歧义| CL["status: clarify -> 主动反问用户确认"]
     M -->|涉及未配置的新表/字段| UN["status: unsupported -> 诚实拒答，提示用 manage_meta.py 添加"]
-    M -->|status: ok| RC{"4. 纯文本红线质检 (redline_checker.py)<br/>只读语句 / 禁耗时填0 / 1:N去重 / 必加过滤 / NULLIF除零"}
-    RC -->|命中违规| FB["携带精确违规明细退回 LLM 重写（最多 2 轮）"]
-    FB --> M
-    RC -->|全部通过| OUT["5. 输出：口径说明 + 干净 SQL + 人工复核清单"]
+    M -->|status: ok| RC["4. 静态红线风险扫描 (redline_checker.py)<br/>检查只读 / 禁耗时填0 / 1:N去重 / 必加过滤 / NULLIF除零"]
+    RC --> OUT["5. 直接输出：口径说明 + 干净 SQL + 人工复核清单（如有风险附红线提示）"]
 ```
 
 ### 关键技术选型说明
 - **零重型框架、零数据外泄**：全项目仅依赖 `PyYAML` 一个第三方包，HTTP 请求与文件解析全部基于 Python 3.9+ 标准库。发送给大模型（支持 DeepSeek / OpenAI 兼容接口）的只有 `metadata/` 与 `prompts/` 中的纯文本说明书，绝不包含任何业务行数据（可通过 `--show-prompt` 随时审查）。
-- **纯文本红线质检替代在线试跑**：贴合“只生成代码、不直接连库运行”的生产定位，直接对 SQL 文本做静态规范检查并触发自修正循环，既保证生成质量，又无数据库配置门槛。
+- **单轮生成 + 静态风险提示，不搞复杂自动重写环**：贴合“只生成代码、交由分析师审核后复制到数仓执行”的生产定位，生成代码后直接附带静态红线风险提示与复核清单，让人工直观把关，流程简单稳定且响应更快。
 
 ---
 
@@ -41,8 +39,8 @@ cs-sql-agent-poc/
 ├── sql_assistant/                  # 核心代码生成与元数据维护包
 │   ├── llm.py                      # .env 自动读取、temperature=0 请求与 Markdown JSON 容错解析
 │   ├── loader.py                   # 拼装纯文本 System Prompt（支持 --show-prompt 审查）
-│   ├── redline_checker.py          # 5 项硬红线静态检测（返回 violations 触发自动修复）
-│   ├── generator.py                # 主控循环：歧义反问（上限2轮）+ 红线修正（上限2轮）
+│   ├── redline_checker.py          # 5 项硬红线静态风险扫描（命中时在输出中提示人工复核）
+│   ├── generator.py                # 主控流程：单轮生成 SQL + 歧义反问澄清（上限2轮）
 │   ├── manage_meta.py              # 交互式中文菜单脚本：新增表、增改字段、配置关联与指标
 │   └── __main__.py                 # CLI 入口（单次提问 / 交互模式 / --show-prompt / --json）
 ├── eval/                           # 离线校验与大模型端到端评测套件
@@ -65,8 +63,8 @@ cs-sql-agent-poc/
    - 明确四步思考链，要求先判断歧义或缺失配置，再确认表更新模式与 1:N 血缘，最后按代码规范生成；
    - **代码风格强制收敛**：禁止无意义多层嵌套 CTE、禁止无脑套 `COALESCE`、仅除法分母使用 `NULLIF(..., 0)`、统一半开日期区间与清晰表别名；
    - **6 条绝对红线**：禁编造元数据、禁 1:N 裸 JOIN、禁耗时字段填 0、禁漏 `mandatory_filters`、禁漏斗分母偷懒、禁模糊硬猜。
-3. **纯文本红线质检（`sql_assistant/redline_checker.py`）**
-   - 先剥离 SQL 注释与单引号字符串，再依次校验：① 仅放行 `SELECT`/`WITH` 且无 DDL/DML 写操作关键字；② 耗时/时间差字段是否被误用 `COALESCE(..., 0)`（白名单豁免 RMA 扣减首任务耗时场景）；③ 读取 `joins.yaml` 中的所有 `1:N` 表对，若同时出现但缺少 `ROW_NUMBER`/`GROUP BY`/`MIN`/`MAX`/`QUALIFY`/`DISTINCT` 则拦截；④ 检查 `dwd_return_apply`、`dwd_ticket_reply`、`dwd_rma_base`、`dwd_ticket_base` 的必加过滤字段；⑤ 检查动态分母除法是否带 `NULLIF` 防除零。
+3. **纯文本红线风险扫描（`sql_assistant/redline_checker.py`）**
+   - 先剥离 SQL 注释与单引号字符串，再做 5 项静态检查：① 仅放行 `SELECT`/`WITH` 且无 DDL/DML 写操作关键字；② 耗时/时间差字段是否被误用 `COALESCE(..., 0)`（白名单豁免 RMA 扣减首任务耗时场景）；③ 检查 `joins.yaml` 中的 `1:N` 表对是否缺少 `ROW_NUMBER`/`GROUP BY`/`MIN`/`MAX`/`QUALIFY`/`DISTINCT`；④ 检查 `dwd_return_apply`、`dwd_ticket_reply`、`dwd_rma_base`、`dwd_ticket_base` 的必加过滤字段；⑤ 检查动态分母除法是否带 `NULLIF` 防除零。扫描结果直接作为 `redline_alerts` 随 SQL 输出给分析师核对，无需自动重写循环。
 
 ---
 

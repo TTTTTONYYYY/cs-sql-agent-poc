@@ -91,7 +91,7 @@ def check_redlines():
         assert not violations, f"标准范例 {idx} ({ex['title']}) 误报违规：{violations}"
 
     print(
-        f"[PASS] 纯文本红线质检：{len(negative_cases)}/{len(negative_cases)} 项高危违规全部拦截，"
+        f"[PASS] 静态红线风险扫描：{len(negative_cases)}/{len(negative_cases)} 项高危违规全部检出，"
         f"{len(bundle['examples'])}/{len(bundle['examples'])} 条标准多表/多指标范例零误报放行"
     )
 
@@ -167,14 +167,17 @@ def run_model_eval():
             sql_upper = res["sql"].upper()
             has_tables = all(tbl.upper() in sql_upper for tbl in item["expected_tables"])
             has_tokens = all(tok.upper() in sql_upper for tok in item["must_contain_all"])
-            if has_tables and has_tokens:
+            clean_redlines = not res["redline_alerts"]
+            if has_tables and has_tokens and clean_redlines:
                 sql_pass += 1
                 print(
-                    f"[PASS] {item['id']} ({res['query_type']}, 自修正 {res['repair_rounds']} 次) -> "
+                    f"[PASS] {item['id']} ({res['query_type']}) -> "
                     f"表 {', '.join(item['expected_tables'])}"
                 )
             else:
-                print(f"[FAIL] {item['id']} 缺少预期表或关键口径片段；SQL:\n{res['sql']}")
+                print(
+                    f"[FAIL] {item['id']} 未通过（redline_alerts={res['redline_alerts']}）；SQL:\n{res['sql']}"
+                )
         except Exception as exc:
             print(f"[FAIL] {item['id']} 异常：{exc}")
 

@@ -1,4 +1,4 @@
-"""Core SQL generation loop with ambiguity clarification and redline self-correction."""
+"""Single-pass SQL code generator with ambiguity clarification and static redline alerts."""
 from datetime import date
 
 from .llm import complete, parse_json_object
@@ -7,7 +7,7 @@ from .redline_checker import check_sql_redlines
 
 
 def generate_sql(question, today=None, clarify_fn=input, bundle=None):
-    """Generate clean, review-ready SQL for a business question without touching production DB."""
+    """Generate review-ready SQL code for a business question without auto-repair loops."""
     current_bundle = bundle or load_bundle()
     ref_date = today or date.today()
     system_prompt = build_system_prompt(today=ref_date, bundle=current_bundle)
@@ -18,21 +18,12 @@ def generate_sql(question, today=None, clarify_fn=input, bundle=None):
     ]
 
     clarifications = 0
-    repairs = 0
 
     while True:
         raw_reply = complete(messages)
         messages.append({"role": "assistant", "content": raw_reply})
 
-        try:
-            payload = parse_json_object(raw_reply)
-        except ValueError as exc:
-            if repairs >= 2:
-                raise ValueError(f"模型输出经两次重试仍无法解析为 JSON：{exc}") from exc
-            repairs += 1
-            messages.append({"role": "user", "content": f"格式错误：{exc}。请只输出符合协议的单个 JSON 对象。"})
-            continue
-
+        payload = parse_json_object(raw_reply)
         status = str(payload.get("status", "")).strip().lower()
 
         if status == "clarify":
@@ -51,29 +42,14 @@ def generate_sql(question, today=None, clarify_fn=input, bundle=None):
             raise RuntimeError(reason)
 
         if status != "ok":
-            if repairs >= 2:
-                raise ValueError(f"未知的返回 status={status!r}")
-            repairs += 1
-            messages.append({"role": "user", "content": "请按协议返回 status 为 ok、clarify 或 unsupported 的 JSON。"})
-            continue
+            raise ValueError(f"模型返回非预期状态 status={status!r}")
 
         sql = str(payload.get("sql") or "").strip()
         rule_summary = str(payload.get("rule_summary") or "").strip()
         if not sql or not rule_summary:
-            if repairs >= 2:
-                raise ValueError("模型返回的 ok 结果缺少 sql 或 rule_summary。")
-            repairs += 1
-            messages.append({"role": "user", "content": "缺少 sql 或 rule_summary 字段，请补全。"})
-            continue
+            raise ValueError("模型返回的 ok 结果缺少 sql 或 rule_summary。")
 
-        violations, warnings = check_sql_redlines(sql, joins=current_bundle["joins"])
-        if violations:
-            if repairs >= 2:
-                raise ValueError("生成的 SQL 经两次修正仍未通过红线质检：" + "；".join(violations))
-            repairs += 1
-            feedback = "红线质检未通过，请针对以下问题修正 SQL 并重新输出完整 JSON：\n- " + "\n- ".join(violations)
-            messages.append({"role": "user", "content": feedback})
-            continue
+        redline_alerts, warnings = check_sql_redlines(sql, joins=current_bundle["joins"])
 
         checklist = payload.get("review_checklist")
         if not isinstance(checklist, list):
@@ -90,7 +66,7 @@ def generate_sql(question, today=None, clarify_fn=input, bundle=None):
             "rule_summary": rule_summary,
             "review_checklist": [str(item) for item in checklist],
             "sql": sql,
+            "redline_alerts": redline_alerts,
             "warnings": warnings,
             "clarification_rounds": clarifications,
-            "repair_rounds": repairs,
         }
