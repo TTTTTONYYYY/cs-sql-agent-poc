@@ -1,53 +1,61 @@
 {
   "as_of": "2026-12-06",
+  "note": "标准 SQL 在 eval/gold/ 下，按 as_of 的上个月（2026-11）和上周（2026-11-23 至 2026-11-30）编写。",
   "sql_cases": [
     {
       "id": "S01",
       "question": "上个月各区域的 IM 解决率是多少？",
-      "expected_tables": ["dwd_im_session"],
-      "must_contain_all": ["user_msg_cnt", "is_transfer_human", "NULLIF"]
+      "tags": ["relative_time"]
     },
     {
       "id": "S02",
       "question": "帮我查一下 2026 年 11 月国内和海外智能工单的分流率和 AI 解决率",
-      "expected_tables": ["dwd_ticket_base"],
-      "must_contain_all": ["create_role", "scenario", "AI_SOLVED", "NULLIF"]
+      "tags": ["metric"]
     },
     {
       "id": "S03",
       "question": "统计 2026 年 11 月智能工单的好评率，按国内和海外分开看",
-      "expected_tables": ["dwd_ticket_base"],
-      "must_contain_all": ["eval_date", "AI_SOLVED", "csat_score", "NULLIF"]
+      "tags": ["date_axis"]
     },
     {
       "id": "S04",
       "question": "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额",
-      "expected_tables": ["dwd_return_apply", "dwd_return_order"],
-      "must_contain_all": ["delete_flag", "ROW_NUMBER", "refund_amount"]
+      "tags": ["funnel", "one_to_n"]
     },
     {
       "id": "S05",
       "question": "我要分析上个月已审核退货申请的平均审核耗时（小时），按区域统计",
-      "expected_tables": ["dwd_return_apply"],
-      "must_contain_all": ["delete_flag", "audit_time", "apply_time"]
+      "tags": ["relative_time", "duration"]
     },
     {
       "id": "S06",
       "question": "帮我导出一份 2026 年 11 月海外退换货 RMA 明细宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记",
-      "expected_tables": ["dwd_rma_base", "dwd_rma_task"],
-      "must_contain_all": ["status", "return_exchange", "ROW_NUMBER", "task_duration_sec"]
+      "tags": ["dataset", "snapshot"]
     },
     {
       "id": "S07",
       "question": "统计 2026 年 11 月未关闭工单的催单平均公开响应时长",
-      "expected_tables": ["dwd_reminder_record", "dwd_ticket_reply"],
-      "must_contain_all": ["is_private", "reminder_time", "ROW_NUMBER"]
+      "tags": ["one_to_n", "duration"]
     },
     {
       "id": "S08",
       "question": "统计 2026 年 11 月 AI 客服与人工客服对外公开回复量占比",
-      "expected_tables": ["dwd_ticket_reply"],
-      "must_contain_all": ["is_private", "ai_agent", "human_agent", "NULLIF"]
+      "tags": ["metric"]
+    },
+    {
+      "id": "S09",
+      "question": "上周海外的 IM 请求量是多少？",
+      "tags": ["relative_time"]
+    },
+    {
+      "id": "S10",
+      "question": "分别统计 2026 年 11 月各区域的智能 IM 解决率和智能工单 AI 解决率，放在一张表里",
+      "tags": ["same_name_metric"]
+    },
+    {
+      "id": "S11",
+      "question": "按区域出一张 2026 年 11 月的跨业务域汇总宽表，包含智能 IM 解决率、退货审核通过率和 RMA 五日净闭环率",
+      "tags": ["cross_domain"]
     }
   ],
   "clarify_cases": [

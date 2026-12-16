@@ -39,14 +39,15 @@ flowchart TD
     R -->|提问含糊/跨场景歧义| CL["clarify：主动反问用户确认"]
     R -->|涉及未配置新表/字段| UN["unsupported：诚实拒答并引导维护配置"]
     R -->|条件明确| OK["ok：生成精简 SQL + 口径说明 + 复核清单"]
-    OK --> CHK["4. 静态红线风险扫描 (redline_checker.py)<br/>检测只读 / 耗时填0 / 1:N裸JOIN / 必加过滤 / NULLIF除零"]
+    OK --> CHK["4. 静态红线扫描 (redline_checker.py)<br/>读取 tables.yaml / joins.yaml，只提示、不自动改写"]
     CHK --> OUT["5. 输出最终结果（支持 --save 导出 .sql 草稿）"]
 ```
 
 1. **元数据与代码解耦（零数据外泄）**：表含义、更新模式（T-1 快照 / 增量 / 全量）、`1:N` 去重血缘和指标口径全部抽离为 `metadata/*.yaml` 纯文本说明书；支持 `--show-prompt` 随时审查发送给模型的全部文本，确保零业务数据出库。
 2. **显式 Prompt Engineering 约束**：在 `prompts/system_prompt.md` 中固化四步思考链、SQL 精简风格（禁无意义套娃、禁无脑 `COALESCE`、关键节点适度加中文注释）及 **6 条硬红线**，并配 3 条生产级 Few-Shot 范例锚定模型审美。
-3. **纯文本静态红线扫描**：不连库即可在毫秒内剥离注释/字符串并扫描高危 SQL 风险（非只读语句、对耗时字段误填 `0`、`1:N` 表未写 `ROW_NUMBER`/`GROUP BY` 裸 JOIN、漏 `delete_flag`/`is_private`/`status` 过滤、动态分母缺 `NULLIF`），有风险直接高亮提醒人工把关。
-4. **极简技术栈与双模式评测**：基于 Python 3.9+ 标准库实现，第三方依赖**仅 `PyYAML` 一个包**（兼容 DeepSeek / OpenAI 接口）；内置 `eval/run_eval.py`，支持无密钥离线自检（`--offline`）与 12 题端到端模型实测（`--model`）。
+3. **元数据驱动的静态红线扫描**：不连生产库即可扫描只读限制、耗时字段填 0、1:N 是否按 `joins.yaml` 去重、`tables.yaml` 里的必加过滤（连同条件值）、快照表是否写死分区，以及表名字段名是否在元数据中。有风险只提示人工复核，不会自动改写 SQL。
+4. **执行结果评测**：`eval/run_eval.py --offline` 不需要模型密钥。`eval/run_eval.py --model` 在虚构数据的本地 SQLite 样例库里对比生成 SQL 和标准 SQL，并分开报告 SQL 正确率、反问准确率、拒答准确率。当前仓库还没有模型评测分数，见下文。
+5. **飞书机器人**：长连接模式，不需要公网回调。反问用可点选卡片，支持同一会话里追问修改。命令行入口仍然保留。第三方依赖是 `PyYAML` 和飞书官方 SDK `lark-oapi`。
 
 ---
 
@@ -63,33 +64,54 @@ flowchart TD
 ## 五、快速开始与自检验证
 
 ```sh
-# 1. 安装唯一依赖并运行离线自检（校验元数据、8 项红线扫描、维护脚本与草稿导出）
+# 1. 安装依赖并运行离线自检（元数据、红线漏报用例、样例库执行对比、评测策略）
 python3 -m pip install -r requirements.txt
 python3 eval/run_eval.py --offline
+python3 -m unittest discover -s tests
 
-# 2. 配置 .env（填入模型 API Key）后生成 SQL 并一键导出草稿
+# 2. 配置 .env 后用命令行生成 SQL。--as-of 默认今天，回放时再指定日期
 cp .env.example .env
 python3 -m sql_assistant "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额" --save
 
-# 3. 业务新增表 / 字段 / 血缘 / 口径维护
+# 3. 业务新增表 / 字段 / 血缘 / 口径。必加过滤请写成 SQL 条件，例如 delete_flag = 0
 python3 -m sql_assistant.manage_meta
 
-# 4. 审查发给模型的纯文本提示词（或运行 12 题大模型实测）
+# 4. 有模型密钥后再跑评测。结果写入 eval/results/，分开给出 SQL / 反问 / 拒答准确率
 python3 -m sql_assistant --show-prompt
 python3 eval/run_eval.py --model
+
+# 5. 启动飞书机器人（长连接）。配置步骤见 docs/飞书机器人配置.md
+python3 -m sql_assistant.bot
 ```
 
-> **离线自检实测结果**：`eval/run_eval.py --offline` 已验证 8 张表 / 4 组血缘 / 14 个指标引用自洽、8/8 项高危 SQL 违规静态检出、3/3 条标准范例零误报放行，以及 `manage_meta.py` 和 `--save` 草稿导出闭环通过。
+> **模型评测**：本仓库目前**没有**当前版本的模型分数。编写环境没有 `MODEL_API_KEY`，因此没有运行 `--model`，也没有把任何分数写进 `eval/results/`。第一版语义层方案里的 93.3% 不能当作现在这个版本的成绩。配置密钥后运行 `python3 eval/run_eval.py --model`，README 再改为引用那份结果里的模型名、日期和三项准确率。
+
+离线自检结果：8 张表 / 4 组血缘 / 14 个指标自洽；红线 **15/15** 检出（含条件值写反、`DISTINCT` 或 `MAX` 冒充去重、不存在的表和字段），3 条标准范例零误报；虚构样例库能区分「关键词都在」和「口径算错」。`python3 -m unittest discover -s tests` 14 项通过。
 
 ---
 
-## 六、目录结构与延伸阅读
+## 六、飞书机器人
+
+用户在飞书里用中文描述需求。机器人返回口径说明、带中文注释的 SQL、复核清单，以及标出相关 SQL 的红线提示，并列出这次用到的指标口径和元数据中的最近更新时间。
+
+- 反问时发可点选卡片（例如「智能 IM 解决率」「智能工单 AI 解决率」），也可以直接打字。
+- 「改成按周看」「只看海外」会改上一轮 SQL，上下文按用户和会话保存在 `data/feishu_sessions/`。
+- 拒答时说明缺哪张表或字段，以及用 `manage_meta` 的哪一项补配置。
+- 使用长连接，不需要公网回调地址。App ID / App Secret 从环境变量读取。
+
+配置和启动步骤：[docs/飞书机器人配置.md](docs/飞书机器人配置.md)。
+
+---
+
+## 七、目录结构与延伸阅读
 
 | 目录 / 文件 | 核心职责 |
 |---|---|
-| `metadata/` | 人工维护的 3 份业务配置：`tables.yaml`（表与字段）、`joins.yaml`（1:N 血缘）、`metrics.yaml`（指标口径） |
-| `prompts/` | 显式 Prompt 工程规范（`system_prompt.md`）与标准范例（`few_shot_examples.yaml`） |
-| `sql_assistant/` | 核心生成入口、纯文本红线扫描器（`redline_checker.py`）与元数据维护脚本（`manage_meta.py`） |
-| `eval/` | 12 道日常临时取数评测集与离线/在线自检脚本（`run_eval.py`） |
+| `metadata/` | 表、字段、必加过滤、耗时标记、快照分区、1:N 血缘、指标口径 |
+| `prompts/` | 系统提示词与标准范例。RMA 范例用 `MAX(dt)` 取最新快照，不写死分区日期 |
+| `sql_assistant/` | 命令行入口、红线扫描、元数据维护；`bot/` 是飞书会话逻辑和长连接传输 |
+| `eval/` | 评测题、标准 SQL（`gold/`）、虚构样例库、离线自检与 `--model` 结果目录 |
+| `docs/飞书机器人配置.md` | 创建飞书应用、权限、长连接事件和启动方式 |
+| `tests/` | 不依赖飞书凭证和模型密钥的单元测试 |
 
 更详细的业务背景、五大痛点拆解与产品思考，请参阅：[项目落地方案.md](项目落地方案.md)。

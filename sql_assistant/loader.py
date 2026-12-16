@@ -4,9 +4,23 @@ from pathlib import Path
 
 import yaml
 
+from .dates import previous_month, previous_week
+
 ROOT = Path(__file__).resolve().parents[1]
 METADATA_DIR = ROOT / "metadata"
 PROMPTS_DIR = ROOT / "prompts"
+
+
+def _format_filter_item(item):
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return str(item)
+    expression = str(item.get("expression") or "").strip()
+    note = str(item.get("note") or "").strip()
+    if expression and note:
+        return f"{expression}  # {note}"
+    return expression or note
 
 
 def load_bundle(metadata_dir=None, prompts_dir=None):
@@ -38,8 +52,16 @@ def _format_tables(tables):
         lines.append(f"- 数据更新模式：{info.get('refresh_mode', '')}")
         lines.append(f"- 最近更新日期：{info.get('updated_at', '')}")
         lines.append(f"- 是否有重复/一对多：{'是' if info.get('has_duplicates') else '否'}（{info.get('dedup_note', '')}）")
-        if info.get("mandatory_filters"):
-            lines.append("- 必加过滤条件：" + "；".join(info["mandatory_filters"]))
+        filters = [_format_filter_item(item) for item in info.get("mandatory_filters") or []]
+        filters = [item for item in filters if item]
+        if filters:
+            lines.append("- 必加过滤条件：" + "；".join(filters))
+        partition = info.get("partition") or {}
+        if partition:
+            lines.append(
+                f"- 分区规则：字段 `{partition.get('column', '')}`，策略 `{partition.get('strategy', '')}`。"
+                f"{partition.get('note', '')} 推荐写法：`{partition.get('predicate', '')}`"
+            )
         if info.get("pitfalls"):
             lines.append("- 注意事项：" + "；".join(info["pitfalls"]))
         lines.append("- 字段清单：")
@@ -49,6 +71,10 @@ def _format_tables(tables):
                 parts.append(f" | 枚举: {col['enums']}")
             if col.get("note"):
                 parts.append(f" | 避坑: {col['note']}")
+            if col.get("duration_sensitive") and not col.get("allow_zero_fill"):
+                parts.append(" | 耗时字段：计算均值时禁止把空值填 0")
+            if col.get("allow_zero_fill"):
+                parts.append(" | 净时长扣减时允许把空值当作 0")
             lines.append("".join(parts))
     return "\n".join(lines)
 
@@ -95,10 +121,18 @@ def _format_examples(examples):
 def build_system_prompt(today=None, bundle=None):
     """Assemble the complete text-only system prompt (zero warehouse rows included)."""
     current_bundle = bundle or load_bundle()
-    ref_date = (today or date.today()).isoformat()
+    ref = today or date.today()
+    month_start, month_end = previous_month(ref)
+    week_start, week_end = previous_week(ref)
     sections = [
         current_bundle["system_prompt"],
-        f"\n---\n\n## 当前业务基准日\n- 今日日期为 `{ref_date}`。当用户问“上个月”“本月”“上周”时，据此推算精确的左闭右开日期区间。",
+        (
+            "\n---\n\n## 当前业务基准日\n"
+            f"- 今日日期为 `{ref.isoformat()}`。相对时间一律使用左闭右开区间。\n"
+            f"- 上个月：`{month_start.isoformat()}` ≤ 日期 < `{month_end.isoformat()}`。\n"
+            f"- 上周：上一个自然周（周一至周日）`{week_start.isoformat()}` ≤ 日期 < `{week_end.isoformat()}`。\n"
+            f"- 本月：`{ref.replace(day=1).isoformat()}` ≤ 日期 < 下月 1 日。"
+        ),
         _format_tables(current_bundle["tables"]),
         _format_joins(current_bundle["joins"]),
         _format_metrics(current_bundle["metrics"]),
