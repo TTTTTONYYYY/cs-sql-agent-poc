@@ -179,7 +179,7 @@ def interactive_cli():
                 refresh = input("更新模式（如 T-1 增量表 / T-1 快照表 / 全量表）：").strip()
                 dup = input("是否存在一对多或重复记录？(y/n)：").strip().lower() == "y"
                 dedup_note = input("去重/空值注意事项：").strip()
-                filters = [s.strip() for s in input("必加过滤条件（多个用 ; 隔开，可空）：").split(";") if s.strip()]
+                filters = [s.strip() for s in input("必加过滤条件（写 SQL 条件，如 delete_flag = 0；多个用 ; 隔开，可空）：").split(";") if s.strip()]
                 add_table(name, domain, meaning, grain, refresh, dup, dedup_note, filters)
                 print(f"已添加表 {name}，请继续用 [3] 为它补充字段说明。")
             elif choice == "3":

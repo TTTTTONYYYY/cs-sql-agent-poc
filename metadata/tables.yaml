@@ -8,7 +8,9 @@ tables:
     has_duplicates: false
     dedup_note: 已按 session_id 聚合去重，无主键重复；但包含约 30% 用户消息数为 0 的秒退空会话。
     mandatory_filters:
-      - "若统计接待量、解决率或平均消息数，必须限定 user_msg_cnt > 0（剔除秒退空会话）"
+      - expression: "user_msg_cnt > 0"
+        note: "若统计接待量、解决率或平均消息数，必须限定 user_msg_cnt > 0（剔除秒退空会话）"
+        when_any_column: ["user_msg_cnt", "is_transfer_human"]
     pitfalls:
       - "请求量统计全部会话，但解决率的分母只能是有效对话（user_msg_cnt > 0），严禁直接用 COUNT(*)"
       - "参评好评率分母仅限有评价会话（rating IS NOT NULL）"
@@ -55,8 +57,13 @@ tables:
     has_duplicates: false
     dedup_note: 已聚合到 ticket_id 粒度，但包含客服/系统代建单及差评专项单。
     mandatory_filters:
-      - "统计用户侧智能工单指标时，必须过滤 create_role = 'user' AND scenario <> 'bad_review'"
-      - "计算 AI 介入相关比率时，分母需排除 ai_status IN ('NO_AI') 与 NULL"
+      - expression: "create_role = 'user'"
+        note: "统计用户侧智能工单指标时，必须过滤 create_role = 'user'"
+        when_any_column: ["ai_status", "csat_score"]
+      - expression: "scenario <> 'bad_review'"
+        note: "统计用户侧智能工单指标时，必须过滤 scenario <> 'bad_review'"
+        when_any_column: ["ai_status", "csat_score"]
+      - note: "计算 AI 介入相关比率时，分母需排除 ai_status IN ('NO_AI') 与 NULL"
     pitfalls:
       - "工单分流率、AI 解决率按创建日期 dt 统计；而 CSAT 好评率必须按评价提交日期 eval_date 统计"
       - "CSAT 好评率仅统计 ai_status = 'AI_SOLVED' 且 csat_score IS NOT NULL 的工单"
@@ -108,8 +115,11 @@ tables:
     has_duplicates: true
     dedup_note: 同一工单存在多条回复（1:N）；与工单主表或催单表关联前，必须先过滤并按工单聚合或取最早/最新一条。
     mandatory_filters:
-      - "is_private = 0  # 仅统计对外公开回复，严禁计入内部备注"
-      - "sender_role IN ('ai_agent', 'human_agent')  # 统计人机回复占比时必须排除 system_bot"
+      - expression: "is_private = 0"
+        note: "仅统计对外公开回复，严禁计入内部备注"
+      - expression: "sender_role IN ('ai_agent', 'human_agent')"
+        note: "统计人机回复占比时必须排除 system_bot"
+        when_any_column: ["sender_role"]
     pitfalls:
       - "不可直接与 dwd_ticket_base 或 dwd_reminder_record 裸 JOIN，否则行数成倍膨胀"
     columns:
@@ -122,6 +132,7 @@ tables:
       - name: reply_time
         type: TIMESTAMP
         meaning: 回复发送时间（YYYY-MM-DD HH:MM:SS）
+        duration_sensitive: true
       - name: sender_role
         type: STRING
         meaning: 发送方角色
@@ -140,7 +151,8 @@ tables:
     has_duplicates: false
     dedup_note: 主键 apply_id 唯一，但包含软删除记录（delete_flag=1）。
     mandatory_filters:
-      - "delete_flag = 0  # 必须排除软删除的无效申请"
+      - expression: "delete_flag = 0"
+        note: "必须排除软删除的无效申请"
     pitfalls:
       - "漏斗各环节转化率分母必须是上一环节达标量（如寄回率分母为审核通过单），严禁全用总申请量"
       - "audit_time / return_ship_time 等未到达环节为 NULL，计算平均耗时严禁使用 COALESCE(..., 0)"
@@ -160,19 +172,24 @@ tables:
       - name: apply_time
         type: TIMESTAMP
         meaning: 提交退货申请时间
+        duration_sensitive: true
       - name: audit_time
         type: TIMESTAMP
         meaning: 审核完成时间（未审核为 NULL）
         note: 计算平均审核耗时需保证 apply_time 和 audit_time 均非空，严禁填 0
+        duration_sensitive: true
       - name: return_ship_time
         type: TIMESTAMP
         meaning: 客户实际寄出时间（未寄出为 NULL）
+        duration_sensitive: true
       - name: delivery_time
         type: TIMESTAMP
         meaning: 仓库收货时间（未收货为 NULL）
+        duration_sensitive: true
       - name: acceptance_time
         type: TIMESTAMP
         meaning: 仓库验收完成时间（未验收为 NULL）
+        duration_sensitive: true
       - name: delete_flag
         type: INT
         meaning: 软删除标记
@@ -187,7 +204,12 @@ tables:
     has_duplicates: true
     dedup_note: 一张退货申请单（apply_id）可能重开或多拆产生多条退货订单，直接按 apply_id 关联必然导致金额与行数膨胀；必须按 created_at DESC, return_order_id DESC 取 ROW_NUMBER() = 1 最新一条。
     mandatory_filters:
-      - "统计成功退款总金额时，需限定 refund_failed = 0 AND refund_time IS NOT NULL"
+      - expression: "refund_failed = 0"
+        note: "统计成功退款总金额时限定退款未失败"
+        when_any_column: ["refund_amount"]
+      - expression: "refund_time IS NOT NULL"
+        note: "统计成功退款总金额时限定已退款"
+        when_any_column: ["refund_amount"]
     pitfalls:
       - "存在 1:N 重复历史快照，严禁不经 ROW_NUMBER() 去重直接与 dwd_return_apply JOIN"
     columns:
@@ -218,12 +240,19 @@ tables:
     refresh_mode: T-1 全量快照表（按 dt 分区取最新快照；注意对比 NOW() 时效与 T-1 快照口径差异）
     updated_at: "2026-12-06"
     has_duplicates: false
-    dedup_note: 在单个 dt 快照分区内 rma_id 唯一；跨分区查询必须限定 dt = 最新分区，否则整表翻倍。
+    dedup_note: 在单个 dt 快照分区内 rma_id 唯一；跨分区查询必须取最新分区，否则整表翻倍。
+    partition:
+      column: dt
+      strategy: latest_snapshot
+      predicate: "dt = (SELECT MAX(dt) FROM dwd_rma_base)"
+      note: "T-1 全量快照。查询必须取最新分区，不要写死具体日期。"
     mandatory_filters:
-      - "status NOT IN (1, 5)  # 必须排除待提交(1)与已废弃(5)单据"
+      - expression: "status NOT IN (1, 5)"
+        note: "必须排除待提交(1)与已废弃(5)单据"
     pitfalls:
       - "五日净闭环率不是自然日 5 天，而是总处理时长扣除首个发货任务耗时 <= 432000 秒（5 天），且仅针对 biz_type = 'return_exchange'"
       - "未闭环单据 total_handle_sec 为 NULL，算平均处理时长严禁填 0"
+      - "分区使用 dt = (SELECT MAX(dt) FROM dwd_rma_base)，禁止写死日期"
     columns:
       - name: rma_id
         type: STRING
@@ -246,13 +275,16 @@ tables:
       - name: submit_time
         type: TIMESTAMP
         meaning: 提交审核时间
+        duration_sensitive: true
       - name: first_response_time
         type: TIMESTAMP
         meaning: 首次有效响应时间（未响应为 NULL）
+        duration_sensitive: true
       - name: total_handle_sec
         type: INT
         meaning: 从提交到关单的总处理耗时（秒；未完成为 NULL）
         note: 计算平均时长严禁 COALESCE(..., 0)
+        duration_sensitive: true
       - name: complete_time
         type: TIMESTAMP
         meaning: 关单完成时间（未完成为 NULL）
@@ -287,6 +319,8 @@ tables:
       - name: task_duration_sec
         type: INT
         meaning: 单个任务耗时（秒；用于净处理时长中扣除首个发货任务耗时）
+        duration_sensitive: true
+        allow_zero_fill: true
 
   dwd_reminder_record:
     domain: 售后催单
@@ -297,7 +331,8 @@ tables:
     has_duplicates: true
     dedup_note: 同一个 ticket_id 可能产生多次催单事件；关联 dwd_ticket_reply 找首次公开回复时，必须按 reminder_id 分区并限定 reply_time >= reminder_time。
     mandatory_filters:
-      - "ticket_status <> 'Closed'  # 已关闭工单不纳入催单响应统计"
+      - expression: "ticket_status <> 'Closed'"
+        note: "已关闭工单不纳入催单响应统计"
     pitfalls:
       - "未收到回复的催单，响应时长保留为 NULL，求平均响应时长时严禁填 0"
     columns:
@@ -318,3 +353,4 @@ tables:
       - name: reminder_time
         type: TIMESTAMP
         meaning: 客户发起催单时间
+        duration_sensitive: true

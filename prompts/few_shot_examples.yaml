@@ -38,7 +38,7 @@ examples:
   - title: 多表关联明细数据集输出（RMA 退换货关联首任务净处理时长宽表）
     question: 帮我生成一张 2026 年 11 月海外退换货 RMA 单据宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记
     query_type: dataset
-    rule_summary: 取最新快照分区排除 status IN (1,5)，关联 dwd_rma_task 按 sort ASC 取首个任务，计算扣除首任务后的净处理时长与五日达标标记。
+    rule_summary: 用 MAX(dt) 取最新快照分区并排除 status IN (1,5)，关联 dwd_rma_task 按 sort ASC 取首个任务，计算扣除首任务后的净处理时长与五日达标标记。
     sql: |
       -- 1:N 去重：仅取每个 RMA 单的第一个发货/处理任务
       WITH first_task AS (
@@ -62,7 +62,7 @@ examples:
       FROM dwd_rma_base b
       LEFT JOIN first_task t
           ON b.rma_id = t.rma_id AND t.rn = 1
-      WHERE b.dt = '2026-12-05'      -- 取最新 T-1 快照分区
+      WHERE b.dt = (SELECT MAX(dt) FROM dwd_rma_base)  -- 取最新快照分区，不写死日期
         AND b.status NOT IN (1, 5)   -- 排除待提交与废弃单
         AND b.region = 'OVERSEAS'
         AND b.biz_type = 'return_exchange'

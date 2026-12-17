@@ -2,6 +2,7 @@ metrics:
   - id: im_solve_rate
     name: 智能 IM 解决率
     domain: AI智能客服
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_im_session]
     date_axis: dt
     formula: "SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0)"
@@ -11,6 +12,7 @@ metrics:
   - id: ticket_ai_route_rate
     name: 智能工单 AI 分流率
     domain: AI智能客服
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_ticket_base]
     date_axis: dt
     formula: "SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -20,6 +22,7 @@ metrics:
   - id: ticket_ai_solve_rate
     name: 智能工单 AI 解决率
     domain: AI智能客服
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_ticket_base]
     date_axis: dt
     formula: "SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0)"
@@ -29,6 +32,7 @@ metrics:
   - id: ticket_ai_csat_rate
     name: 智能工单 AI 好评率
     domain: AI智能客服
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_ticket_base]
     date_axis: eval_date
     formula: "SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -38,6 +42,7 @@ metrics:
   - id: ai_public_reply_share
     name: AI 公开回复占比
     domain: AI智能客服
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_ticket_reply]
     date_axis: reply_time
     formula: "SUM(CASE WHEN sender_role = 'ai_agent' THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN sender_role IN ('ai_agent', 'human_agent') THEN 1 ELSE 0 END), 0)"
@@ -47,6 +52,7 @@ metrics:
   - id: return_audit_pass_rate
     name: 退货审核通过率
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
     formula: "SUM(CASE WHEN status <> 3 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -56,6 +62,7 @@ metrics:
   - id: return_customer_ship_rate
     name: 退货客户寄回率
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
     formula: "SUM(CASE WHEN status IN (4,5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -65,6 +72,7 @@ metrics:
   - id: return_receive_rate
     name: 退货仓库收货率
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
     formula: "SUM(CASE WHEN status IN (5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -74,6 +82,7 @@ metrics:
   - id: return_accept_rate
     name: 退货验收通过率
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
     formula: "SUM(CASE WHEN status IN (6,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -83,6 +92,7 @@ metrics:
   - id: return_avg_audit_hours
     name: 退货平均审核耗时
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply]
     date_axis: apply_time
     formula: "AVG((UNIX_TIMESTAMP(audit_time) - UNIX_TIMESTAMP(apply_time)) / 3600.0)"
@@ -92,6 +102,7 @@ metrics:
   - id: return_total_refund_amount
     name: 退货总退款金额
     domain: 售后退货
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_return_apply, dwd_return_order]
     date_axis: refund_time
     formula: "SUM(o.refund_amount)"
@@ -101,6 +112,7 @@ metrics:
   - id: rma_12h_first_resp_rate
     name: RMA 12小时首响达标率
     domain: 售后RMA
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_rma_base]
     date_axis: submit_time
     formula: "SUM(CASE WHEN first_response_time IS NOT NULL AND (UNIX_TIMESTAMP(first_response_time) - UNIX_TIMESTAMP(submit_time)) <= 43200 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -110,6 +122,7 @@ metrics:
   - id: rma_5d_net_close_rate
     name: RMA 五日净闭环率
     domain: 售后RMA
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_rma_base, dwd_rma_task]
     date_axis: submit_time
     formula: "SUM(CASE WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0)"
@@ -119,6 +132,7 @@ metrics:
   - id: reminder_avg_response_hours
     name: 催单平均公开响应时长
     domain: 售后催单
+    updated_at: "2026-12-06"
     dependent_tables: [dwd_reminder_record, dwd_ticket_reply]
     date_axis: reminder_time
     formula: "AVG((UNIX_TIMESTAMP(r.reply_time) - UNIX_TIMESTAMP(rem.reminder_time)) / 3600.0)"

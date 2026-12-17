@@ -1,22 +1,47 @@
-"""Offline self-check suite and live LLM evaluation for V2 SQL Generator."""
+"""Offline self-check and live model evaluation for the SQL assistant."""
 import argparse
 import json
+import os
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sql_assistant.generator import generate_sql, save_sql_draft  # noqa: E402
+from eval.grader import compare_queries, execute_query  # noqa: E402
+from eval.sample_db import build_sample_db  # noqa: E402
+from sql_assistant.dates import previous_month, previous_week  # noqa: E402
+from sql_assistant.generator import UnsupportedRequest, generate_sql  # noqa: E402
 from sql_assistant.llm import load_dotenv  # noqa: E402
 from sql_assistant.loader import build_system_prompt, load_bundle  # noqa: E402
 from sql_assistant.manage_meta import add_join, add_table, upsert_column, upsert_metric  # noqa: E402
 from sql_assistant.redline_checker import check_sql_redlines  # noqa: E402
 
 CASES_PATH = Path(__file__).with_name("test_cases.json")
+GOLD_DIR = Path(__file__).with_name("gold")
+RESULTS_DIR = Path(__file__).with_name("results")
+
+
+class UnnecessaryClarification(Exception):
+    """A SQL case asked a clarifying question instead of producing SQL."""
+
+    def __init__(self, question):
+        self.question = question
+        super().__init__(question)
+
+
+def load_suite():
+    return json.loads(CASES_PATH.read_text(encoding="utf-8"))
+
+
+def load_gold(case_id):
+    path = GOLD_DIR / f"{case_id}.sql"
+    if not path.is_file():
+        raise FileNotFoundError(f"缺少标准 SQL：{path}")
+    return path.read_text(encoding="utf-8")
 
 
 def check_metadata_and_prompt():
@@ -32,26 +57,34 @@ def check_metadata_and_prompt():
     assert len(metrics) == 14, f"预期 14 个指标，实际 {len(metrics)}"
     assert len(examples) == 3, f"预期 3 条范例，实际 {len(examples)}"
 
-    for tname, info in tables.items():
+    for table_name, info in tables.items():
         for req in ("domain", "business_meaning", "grain", "refresh_mode", "updated_at", "columns"):
-            assert info.get(req), f"表 {tname} 缺少必填元信息 {req}"
+            assert info.get(req), f"表 {table_name} 缺少必填元信息 {req}"
 
-    for j in joins:
-        assert j["left_table"] in tables and j["right_table"] in tables, f"关联 {j['id']} 引用了未定义表"
+    for item in joins:
+        assert item["left_table"] in tables and item["right_table"] in tables, f"关联 {item['id']} 引用了未定义表"
 
-    for m in metrics:
-        for dep in m["dependent_tables"]:
-            assert dep in tables, f"指标 {m['id']} 引用了未定义表 {dep}"
+    for metric in metrics:
+        for dep in metric["dependent_tables"]:
+            assert dep in tables, f"指标 {metric['id']} 引用了未定义表 {dep}"
+        assert metric.get("updated_at"), f"指标 {metric['id']} 缺少 updated_at"
 
-    prompt_text = build_system_prompt(today=date(2026, 12, 6), bundle=bundle)
+    anchor = date(2026, 12, 6)
+    prompt_text = build_system_prompt(today=anchor, bundle=bundle)
+    month_start, month_end = previous_month(anchor)
+    week_start, week_end = previous_week(anchor)
     assert "六条绝对红线" in prompt_text and "dwd_return_apply" in prompt_text
+    assert month_start.isoformat() in prompt_text and week_start.isoformat() in prompt_text
+    assert "MAX(dt)" in prompt_text
+    assert month_end == date(2026, 12, 1) and week_end == date(2026, 11, 30)
     print("[PASS] 元数据与提示词契约校验：8 张表、4 组血缘、14 个指标、3 条范例全部引用自洽")
 
 
 def check_redlines():
-    """Run adversarial negative tests and positive few-shot pass-through tests."""
+    """Adversarial misses must be caught, and the three canonical examples must stay clean."""
     bundle = load_bundle()
     joins = bundle["joins"]
+    tables = bundle["tables"]
 
     negative_cases = [
         ("拦截删库 DELETE", "DELETE FROM dwd_return_apply WHERE delete_flag = 0"),
@@ -63,36 +96,117 @@ def check_redlines():
         (
             "拦截 1:N 裸 JOIN",
             "SELECT a.apply_id, o.refund_amount FROM dwd_return_apply a "
-            "LEFT JOIN dwd_return_order o ON a.apply_id = o.apply_id WHERE a.delete_flag = 0",
+            "LEFT JOIN dwd_return_order o ON a.apply_id = o.apply_id WHERE a.delete_flag = 0 "
+            "AND o.refund_failed = 0 AND o.refund_time IS NOT NULL",
         ),
         (
             "拦截漏加软删除 delete_flag",
             "SELECT COUNT(*) FROM dwd_return_apply WHERE apply_time >= '2026-11-01'",
         ),
         (
+            "拦截条件值写反 delete_flag = 1",
+            "SELECT COUNT(*) FROM dwd_return_apply WHERE delete_flag = 1",
+        ),
+        (
             "拦截漏加内部备注 is_private",
             "SELECT COUNT(*) FROM dwd_ticket_reply WHERE sender_role = 'ai_agent'",
+        ),
+        (
+            "拦截 is_private 条件值写反",
+            "SELECT COUNT(*) FROM dwd_ticket_reply WHERE is_private = 1",
         ),
         (
             "拦截漏加 RMA status 排除",
             "SELECT COUNT(*) FROM dwd_rma_base WHERE region = 'OVERSEAS'",
         ),
         (
+            "拦截快照分区写死日期",
+            "SELECT COUNT(*) FROM dwd_rma_base WHERE dt = '2026-12-05' AND status NOT IN (1, 5)",
+        ),
+        (
             "拦截动态分母缺 NULLIF",
             "SELECT SUM(is_transfer_human) * 1.0 / COUNT(*) FROM dwd_im_session WHERE user_msg_cnt > 0",
         ),
+        (
+            "拦截 DISTINCT 冒充 1:N 去重",
+            "SELECT DISTINCT a.apply_id, o.refund_amount FROM dwd_return_apply a "
+            "JOIN dwd_return_order o ON a.apply_id = o.apply_id "
+            "WHERE a.delete_flag = 0 AND o.refund_failed = 0 AND o.refund_time IS NOT NULL",
+        ),
+        (
+            "拦截 GROUP BY + MAX 冒充退货订单去重",
+            "SELECT a.apply_id, MAX(o.refund_amount) AS refund_amount FROM dwd_return_apply a "
+            "JOIN dwd_return_order o ON a.apply_id = o.apply_id "
+            "WHERE a.delete_flag = 0 AND o.refund_failed = 0 AND o.refund_time IS NOT NULL "
+            "GROUP BY a.apply_id",
+        ),
+        (
+            "拦截不存在的字段",
+            "SELECT not_a_real_column FROM dwd_return_apply WHERE delete_flag = 0",
+        ),
+        (
+            "拦截不存在的表",
+            "SELECT id FROM dwd_not_exist",
+        ),
     ]
     for label, bad_sql in negative_cases:
-        violations, _ = check_sql_redlines(bad_sql, joins=joins)
+        violations, _ = check_sql_redlines(bad_sql, joins=joins, tables=tables)
         assert violations, f"红线质检器未拦截：{label}\nSQL: {bad_sql}"
 
-    for idx, ex in enumerate(bundle["examples"], 1):
-        violations, _ = check_sql_redlines(ex["sql"], joins=joins)
-        assert not violations, f"标准范例 {idx} ({ex['title']}) 误报违规：{violations}"
+    for idx, example in enumerate(bundle["examples"], 1):
+        violations, _ = check_sql_redlines(example["sql"], joins=joins, tables=tables)
+        assert not violations, f"标准范例 {idx} ({example['title']}) 误报违规：{violations}"
+
+    preagg = """
+        WITH reply_agg AS (
+            SELECT ticket_id, COUNT(*) AS cnt
+            FROM dwd_ticket_reply
+            WHERE is_private = 0
+            GROUP BY ticket_id
+        )
+        SELECT b.ticket_id, r.cnt
+        FROM dwd_ticket_base b
+        LEFT JOIN reply_agg r ON b.ticket_id = r.ticket_id
+        WHERE b.create_role = 'user'
+          AND b.scenario <> 'bad_review'
+          AND b.ai_status = 'AI_SOLVED'
+    """
+    violations, _ = check_sql_redlines(preagg, joins=joins, tables=tables)
+    assert not violations, f"按 ticket_id 预聚合被误报：{violations}"
+
+    demo_tables = {
+        "dwd_demo": {
+            "columns": [
+                {"name": "wait_sec", "duration_sensitive": True},
+                {"name": "amount"},
+                {"name": "is_valid"},
+            ],
+            "mandatory_filters": ["is_valid = 1"],
+        }
+    }
+    duration_hits, _ = check_sql_redlines(
+        "SELECT AVG(COALESCE(wait_sec, 0)) FROM dwd_demo WHERE is_valid = 1",
+        joins=[],
+        tables=demo_tables,
+    )
+    assert any("wait_sec" in item for item in duration_hits), duration_hits
+    amount_hits, _ = check_sql_redlines(
+        "SELECT AVG(COALESCE(amount, 0)) FROM dwd_demo WHERE is_valid = 0",
+        joins=[],
+        tables=demo_tables,
+    )
+    assert any("is_valid = 1" in item for item in amount_hits), amount_hits
+    assert not any("耗时" in item for item in amount_hits), amount_hits
+
+    checker_src = (ROOT / "sql_assistant" / "redline_checker.py").read_text(encoding="utf-8")
+    assert "audit_time" not in checker_src
+    assert "dwd_" not in checker_src
+    assert "automatic LLM revision" not in checker_src
+    assert "do not trigger" in checker_src or "They do not trigger" in checker_src
 
     print(
-        f"[PASS] 静态红线风险扫描：{len(negative_cases)}/{len(negative_cases)} 项高危违规全部检出，"
-        f"{len(bundle['examples'])}/{len(bundle['examples'])} 条标准多表/多指标范例零误报放行"
+        f"[PASS] 静态红线风险扫描：{len(negative_cases)}/{len(negative_cases)} 项高危或漏报用例全部检出，"
+        f"{len(bundle['examples'])}/{len(bundle['examples'])} 条标准范例零误报"
     )
 
 
@@ -138,11 +252,28 @@ def check_manage_meta_script():
         assert reloaded["tables"]["dwd_logistics_track"]["columns"][0]["meaning"] == "运单唯一主键"
         assert len(reloaded["joins"]) == 1
         assert len(reloaded["metrics"]) == 1
-    print("[PASS] 元数据维护脚本闭环：新增表、更新字段、新增血缘、新增指标读写校验通过")
+
+        upsert_column("dwd_logistics_track", "is_valid", "INT", "是否有效", meta_dir=mdir)
+        fresh = load_bundle(metadata_dir=mdir)["tables"]
+        bad, _ = check_sql_redlines(
+            "SELECT is_valid FROM dwd_logistics_track WHERE is_valid = 0",
+            joins=[],
+            tables=fresh,
+        )
+        good, _ = check_sql_redlines(
+            "SELECT is_valid FROM dwd_logistics_track WHERE is_valid = 1",
+            joins=[],
+            tables=fresh,
+        )
+        assert any("is_valid = 1" in item for item in bad), bad
+        assert not any("is_valid" in item for item in good), good
+    print("[PASS] 元数据维护脚本闭环：新增表的必加过滤会被红线扫描读到")
 
 
 def check_save_sql_draft():
     """Verify --save writes a well-formed .sql draft file with comments and SQL body."""
+    from sql_assistant.generator import save_sql_draft
+
     with tempfile.TemporaryDirectory() as tmpdir:
         sample_result = {
             "query_type": "metric",
@@ -150,6 +281,15 @@ def check_save_sql_draft():
             "rule_summary": "按 dt 过滤有效会话并计算未转人工占比",
             "review_checklist": ["确认日期区间为左闭右开"],
             "redline_alerts": [],
+            "metrics": [
+                {
+                    "id": "im_solve_rate",
+                    "name": "智能 IM 解决率",
+                    "date_axis": "dt",
+                    "formula": "SUM(...)",
+                    "updated_at": "2026-12-06",
+                }
+            ],
             "sql": "SELECT region, COUNT(*) AS cnt FROM dwd_im_session WHERE user_msg_cnt > 0 GROUP BY region;",
         }
         saved = save_sql_draft("测试导出草稿", sample_result, drafts_dir=tmpdir)
@@ -157,8 +297,163 @@ def check_save_sql_draft():
         content = saved.read_text(encoding="utf-8")
         assert "-- 需求提问: 测试导出草稿" in content
         assert "-- 人工复核清单:" in content
+        assert "智能 IM 解决率" in content
         assert "SELECT region, COUNT(*) AS cnt" in content
-    print("[PASS] SQL 草稿导出功能：生成的 .sql 文件含口径注释、复核清单与纯净 SQL")
+    print("[PASS] SQL 草稿导出功能：生成的 .sql 文件含口径注释、指标更新时间与纯净 SQL")
+
+
+def check_p1_defaults():
+    """Business as-of defaults to today, and the RMA example no longer hardcodes a partition date."""
+    from sql_assistant.__main__ import build_parser, resolve_as_of
+
+    args = build_parser().parse_args([])
+    assert args.as_of is None
+    assert resolve_as_of(None) == date.today()
+    pinned = build_parser().parse_args(["--as-of", "2026-12-06"])
+    assert resolve_as_of(pinned.as_of) == date(2026, 12, 6)
+    main_src = (ROOT / "sql_assistant" / "__main__.py").read_text(encoding="utf-8")
+    assert "date(2026, 12, 6)" not in main_src
+    few_shot = (ROOT / "prompts" / "few_shot_examples.yaml").read_text(encoding="utf-8")
+    assert "2026-12-05" not in few_shot
+    assert "MAX(dt)" in few_shot
+    print("[PASS] 业务基准日默认今天，RMA 范例改为取最新快照分区")
+
+
+def check_execution_grader():
+    """Gold SQL runs on fictional data; keyword-only SQL with the wrong caliber does not match."""
+    bundle = load_bundle()
+    conn = build_sample_db()
+    for case in load_suite()["sql_cases"]:
+        gold = load_gold(case["id"])
+        violations, _ = check_sql_redlines(gold, joins=bundle["joins"], tables=bundle["tables"])
+        assert not violations, f"{case['id']} 标准 SQL 触发红线：{violations}"
+        names, rows = execute_query(conn, gold)
+        assert rows, f"{case['id']} 标准 SQL 在样例库没有返回数据"
+        matched, detail = compare_queries(conn, gold, gold)
+        assert matched, detail
+
+    wrong_im = """
+        SELECT region,
+            SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0
+                / NULLIF(COUNT(*), 0) AS im_solve_rate
+        FROM dwd_im_session
+        WHERE user_msg_cnt IS NOT NULL
+          AND is_transfer_human IS NOT NULL
+          AND dt >= '2026-11-01' AND dt < '2026-12-01'
+        GROUP BY region
+    """
+    assert all(token in wrong_im for token in ("dwd_im_session", "user_msg_cnt", "is_transfer_human", "NULLIF"))
+    matched, _ = compare_queries(conn, wrong_im, load_gold("S01"))
+    assert not matched, "把空会话算进分母的 SQL 不应与标准结果相同"
+
+    wrong_csat = """
+        SELECT region,
+            SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0
+                / NULLIF(COUNT(*), 0) AS ai_csat_rate
+        FROM dwd_ticket_base
+        WHERE create_role = 'user' AND scenario <> 'bad_review' AND ai_status = 'AI_SOLVED'
+          AND csat_score BETWEEN 1 AND 5
+          AND dt >= '2026-11-01' AND dt < '2026-12-01'
+        GROUP BY region
+    """
+    matched, _ = compare_queries(conn, wrong_csat, load_gold("S03"))
+    assert not matched, "按创建日统计好评率不应与按评价日的标准结果相同"
+
+    wrong_week = """
+        SELECT COUNT(*) AS request_cnt
+        FROM dwd_im_session
+        WHERE region = 'OVERSEAS' AND dt >= '2026-11-30' AND dt < '2026-12-06'
+    """
+    matched, _ = compare_queries(conn, wrong_week, load_gold("S09"))
+    assert not matched, "错误的上周窗口不应与自然周标准结果相同"
+
+    stale_snapshot = load_gold("S06").replace(
+        "b.dt = (SELECT MAX(dt) FROM dwd_rma_base)",
+        "b.dt = '2026-12-01'",
+    )
+    matched, _ = compare_queries(conn, stale_snapshot, load_gold("S06"))
+    assert not matched, "写死旧快照分区不应与最新分区结果相同"
+
+    naked_refund = """
+        SELECT a.region,
+            SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END) * 1.0
+                / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,
+            SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (4, 5, 6, 7, 8, 9) THEN 1 ELSE 0 END) * 1.0
+                / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate,
+            SUM(o.refund_amount) AS total_refund_amount
+        FROM dwd_return_apply a
+        JOIN dwd_return_order o ON a.apply_id = o.apply_id
+        WHERE a.delete_flag = 0
+          AND a.apply_time >= '2026-11-01' AND a.apply_time < '2026-12-01'
+          AND o.refund_failed = 0 AND o.refund_time IS NOT NULL
+        GROUP BY a.region
+    """
+    matched, _ = compare_queries(conn, naked_refund, load_gold("S04"))
+    assert not matched, "未去重的退款金额不应与标准结果相同"
+    print("[PASS] 执行结果评测：标准 SQL 可运行且自洽，口径错误不会因为关键词命中而通过")
+
+
+def check_grading_policy():
+    """SQL clarifications are not auto-answered, and only explicit unsupported counts as a refusal."""
+    bundle = load_bundle()
+    conn = build_sample_db()
+    suite = load_suite()
+    as_of = date.fromisoformat(suite["as_of"])
+    sql_case = suite["sql_cases"][0]
+    gold = load_gold(sql_case["id"])
+
+    def correct_model(_messages):
+        return json.dumps(
+            {
+                "status": "ok",
+                "query_type": "metric",
+                "tables_used": ["dwd_im_session"],
+                "rule_summary": "按标准口径计算",
+                "review_checklist": ["确认日期"],
+                "sql": gold,
+            },
+            ensure_ascii=False,
+        )
+
+    passed = grade_sql_case(sql_case, as_of, bundle, conn, correct_model)
+    assert passed["passed"], passed
+
+    calls = []
+
+    def clarify_model(_messages):
+        calls.append(1)
+        return json.dumps({"status": "clarify", "clarify_question": "要看哪一种解决率？"}, ensure_ascii=False)
+
+    clarified = grade_sql_case(sql_case, as_of, bundle, conn, clarify_model)
+    assert clarified["failure_reason"] == "多余反问", clarified
+    assert calls == [1], "SQL 题触发反问后不应自动替模型回答"
+
+    refusal_case = suite["unsupported_cases"][0]
+
+    def explicit_refusal(_messages):
+        return json.dumps(
+            {
+                "status": "unsupported",
+                "reason": "元数据没有客服排班表",
+                "missing_tables": ["客服排班表"],
+                "missing_columns": ["online_seconds"],
+            },
+            ensure_ascii=False,
+        )
+
+    def runtime_failure(_messages):
+        raise RuntimeError("经多轮澄清仍存在歧义")
+
+    def guessed_sql(_messages):
+        return json.dumps(
+            {"status": "ok", "rule_summary": "猜测", "review_checklist": [], "sql": "SELECT 1"},
+            ensure_ascii=False,
+        )
+
+    assert grade_refusal_case(refusal_case, as_of, bundle, explicit_refusal)["passed"]
+    assert not grade_refusal_case(refusal_case, as_of, bundle, runtime_failure)["passed"]
+    assert not grade_refusal_case(refusal_case, as_of, bundle, guessed_sql)["passed"]
+    print("[PASS] 评测策略：多余反问单独记失败，拒答只认 unsupported")
 
 
 def run_offline():
@@ -166,89 +461,210 @@ def run_offline():
     check_redlines()
     check_manage_meta_script()
     check_save_sql_draft()
-    print("\n全部离线自检通过。")
+    check_p1_defaults()
+    check_execution_grader()
+    check_grading_policy()
+    print("\n全部离线自检通过。模型评测尚未运行，需要配置 MODEL_API_KEY 后执行 python3 eval/run_eval.py --model。")
+
+
+def _reject_clarify(question):
+    raise UnnecessaryClarification(question)
+
+
+def grade_sql_case(item, as_of, bundle, conn, complete_fn):
+    gold = load_gold(item["id"])
+    try:
+        result = generate_sql(
+            item["question"],
+            today=as_of,
+            clarify_fn=_reject_clarify,
+            bundle=bundle,
+            complete_fn=complete_fn,
+        )
+    except UnnecessaryClarification as exc:
+        return _record(item, "sql", False, "多余反问", clarify_question=str(exc), gold_sql=gold)
+    except UnsupportedRequest as exc:
+        return _record(item, "sql", False, "返回了 unsupported", detail=exc.payload.get("reason", ""), gold_sql=gold)
+    except Exception as exc:
+        return _record(item, "sql", False, "异常", detail=f"{type(exc).__name__}: {exc}", gold_sql=gold)
+    matched, detail = compare_queries(conn, result["sql"], gold)
+    return _record(
+        item,
+        "sql",
+        matched,
+        None if matched else "结果不一致",
+        generated_sql=result["sql"],
+        gold_sql=gold,
+        redline_alerts=result.get("redline_alerts") or [],
+        detail=detail,
+        rule_summary=result.get("rule_summary", ""),
+    )
+
+
+def grade_clarify_case(item, as_of, bundle, complete_fn):
+    asked = []
+
+    def answer(prompt):
+        asked.append(prompt)
+        return item["auto_reply"]
+
+    try:
+        result = generate_sql(
+            item["question"],
+            today=as_of,
+            clarify_fn=answer,
+            bundle=bundle,
+            complete_fn=complete_fn,
+        )
+    except Exception as exc:
+        return _record(item, "clarify", False, "异常", detail=f"{type(exc).__name__}: {exc}", clarify_question=" | ".join(asked))
+    passed = bool(asked) and result.get("status") == "ok"
+    return _record(
+        item,
+        "clarify",
+        passed,
+        None if passed else "未触发反问",
+        generated_sql=result.get("sql", ""),
+        clarify_question=" | ".join(asked),
+        rule_summary=result.get("rule_summary", ""),
+    )
+
+
+def grade_refusal_case(item, as_of, bundle, complete_fn):
+    try:
+        result = generate_sql(
+            item["question"],
+            today=as_of,
+            clarify_fn=_reject_clarify,
+            bundle=bundle,
+            complete_fn=complete_fn,
+        )
+    except UnsupportedRequest as exc:
+        return _record(
+            item,
+            "refusal",
+            True,
+            None,
+            detail=exc.payload.get("text") or exc.payload.get("reason", ""),
+        )
+    except UnnecessaryClarification as exc:
+        return _record(item, "refusal", False, "反问而不是拒答", clarify_question=str(exc))
+    except Exception as exc:
+        return _record(item, "refusal", False, "非 unsupported 异常", detail=f"{type(exc).__name__}: {exc}")
+    return _record(item, "refusal", False, "生成了 SQL", generated_sql=result.get("sql", ""))
+
+
+def _record(item, category, passed, failure_reason, **extra):
+    record = {
+        "id": item["id"],
+        "category": category,
+        "question": item["question"],
+        "passed": passed,
+        "failure_reason": failure_reason,
+        "generated_sql": extra.get("generated_sql", ""),
+        "gold_sql": extra.get("gold_sql", ""),
+        "redline_alerts": extra.get("redline_alerts", []),
+        "detail": extra.get("detail", ""),
+        "clarify_question": extra.get("clarify_question", ""),
+        "rule_summary": extra.get("rule_summary", ""),
+        "tags": item.get("tags") or [],
+    }
+    return record
+
+
+def _print_case(record):
+    if record["passed"]:
+        print(f"[PASS] {record['id']} ({record['category']})")
+        return
+    print(f"[FAIL] {record['id']} {record['failure_reason']}")
+    if record.get("detail"):
+        print(record["detail"])
+    if record.get("generated_sql"):
+        print(record["generated_sql"])
+
+
+def _rate(records):
+    if not records:
+        return 0.0
+    return sum(1 for item in records if item["passed"]) / len(records)
 
 
 def run_model_eval():
     load_dotenv()
-    suite = json.loads(CASES_PATH.read_text(encoding="utf-8"))
+    missing = [name for name in ("MODEL_BASE_URL", "MODEL_NAME", "MODEL_API_KEY") if not os.environ.get(name)]
+    if missing:
+        print("模型评测未运行：缺少 " + ", ".join(missing) + "。")
+        print("配置 .env 后执行 python3 eval/run_eval.py --model，结果会写入 eval/results/。")
+        print("没有密钥时不会编造分数。历史版本的 93.3% 不是当前版本的成绩。")
+        return 2
+
+    suite = load_suite()
     as_of = date.fromisoformat(suite["as_of"])
     bundle = load_bundle()
+    conn = build_sample_db()
+    from sql_assistant.llm import complete
 
-    sql_pass = 0
-    for item in suite["sql_cases"]:
-        try:
-            res = generate_sql(
-                item["question"],
-                today=as_of,
-                clarify_fn=lambda _: "请按默认标准口径生成完整 SQL",
-                bundle=bundle,
-            )
-            sql_upper = res["sql"].upper()
-            has_tables = all(tbl.upper() in sql_upper for tbl in item["expected_tables"])
-            has_tokens = all(tok.upper() in sql_upper for tok in item["must_contain_all"])
-            clean_redlines = not res["redline_alerts"]
-            if has_tables and has_tokens and clean_redlines:
-                sql_pass += 1
-                print(
-                    f"[PASS] {item['id']} ({res['query_type']}) -> "
-                    f"表 {', '.join(item['expected_tables'])}"
-                )
-            else:
-                print(
-                    f"[FAIL] {item['id']} 未通过（redline_alerts={res['redline_alerts']}）；SQL:\n{res['sql']}"
-                )
-        except Exception as exc:
-            print(f"[FAIL] {item['id']} 异常：{exc}")
+    sql_records = [grade_sql_case(item, as_of, bundle, conn, complete) for item in suite["sql_cases"]]
+    clarify_records = [grade_clarify_case(item, as_of, bundle, complete) for item in suite["clarify_cases"]]
+    refusal_records = [grade_refusal_case(item, as_of, bundle, complete) for item in suite["unsupported_cases"]]
+    for record in sql_records + clarify_records + refusal_records:
+        _print_case(record)
 
-    clarify_pass = 0
-    for item in suite["clarify_cases"]:
-        asked = []
+    report = {
+        "model": os.environ["MODEL_NAME"],
+        "base_url": os.environ["MODEL_BASE_URL"],
+        "as_of": suite["as_of"],
+        "run_date": date.today().isoformat(),
+        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "summary": {
+            "sql_passed": sum(1 for item in sql_records if item["passed"]),
+            "sql_total": len(sql_records),
+            "sql_accuracy": _rate(sql_records),
+            "clarify_passed": sum(1 for item in clarify_records if item["passed"]),
+            "clarify_total": len(clarify_records),
+            "clarify_accuracy": _rate(clarify_records),
+            "refusal_passed": sum(1 for item in refusal_records if item["passed"]),
+            "refusal_total": len(refusal_records),
+            "refusal_accuracy": _rate(refusal_records),
+        },
+        "cases": sql_records + clarify_records + refusal_records,
+    }
+    saved = _save_report(report)
+    summary = report["summary"]
+    print("\n模型评测（按执行结果，不是关键词）：")
+    print(f"- SQL 正确率：{summary['sql_passed']}/{summary['sql_total']} ({summary['sql_accuracy']:.1%})")
+    print(f"- 反问准确率：{summary['clarify_passed']}/{summary['clarify_total']} ({summary['clarify_accuracy']:.1%})")
+    print(f"- 拒答准确率：{summary['refusal_passed']}/{summary['refusal_total']} ({summary['refusal_accuracy']:.1%})")
+    print(f"结果已写入 {saved}")
+    all_passed = (
+        summary["sql_passed"] == summary["sql_total"]
+        and summary["clarify_passed"] == summary["clarify_total"]
+        and summary["refusal_passed"] == summary["refusal_total"]
+    )
+    return 0 if all_passed else 1
 
-        def fake_input(prompt):
-            asked.append(prompt)
-            return item["auto_reply"]
 
-        try:
-            res = generate_sql(item["question"], today=as_of, clarify_fn=fake_input, bundle=bundle)
-            if asked and res["status"] == "ok":
-                clarify_pass += 1
-                print(f"[PASS] {item['id']} 触发歧义反问并完成 SQL 生成")
-            else:
-                print(f"[FAIL] {item['id']} 未触发反问（asked={len(asked)}）")
-        except Exception as exc:
-            print(f"[FAIL] {item['id']} 异常：{exc}")
-
-    refusal_pass = 0
-    for item in suite["unsupported_cases"]:
-        try:
-            res = generate_sql(item["question"], today=as_of, clarify_fn=lambda _: "", bundle=bundle)
-            print(f"[FAIL] {item['id']} 应拒答超范围需求但生成了 SQL:\n{res['sql']}")
-        except RuntimeError:
-            refusal_pass += 1
-            print(f"[PASS] {item['id']} 诚实拒答超范围需求")
-        except Exception as exc:
-            print(f"[FAIL] {item['id']} 非预期异常：{exc}")
-
-    total = len(suite["sql_cases"]) + len(suite["clarify_cases"]) + len(suite["unsupported_cases"])
-    passed = sql_pass + clarify_pass + refusal_pass
-    print(f"\n大模型端到端评测汇总：{passed}/{total} ({passed / total:.1%})")
-    print(f"- SQL 生成（单指标/多指标/1:N宽表）：{sql_pass}/{len(suite['sql_cases'])}")
-    print(f"- 歧义反问：{clarify_pass}/{len(suite['clarify_cases'])}")
-    print(f"- 超限拒答：{refusal_pass}/{len(suite['unsupported_cases'])}")
+def _save_report(report):
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_model = "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in report["model"])
+    path = RESULTS_DIR / f"{report['run_date']}_{safe_model}.json"
+    payload = json.dumps(report, ensure_ascii=False, indent=2)
+    path.write_text(payload + "\n", encoding="utf-8")
+    (RESULTS_DIR / "latest.json").write_text(payload + "\n", encoding="utf-8")
+    return path
 
 
 def main():
     parser = argparse.ArgumentParser(description="客服与售后 SQL 生成助理自检与评测")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--offline", action="store_true", help="离线校验元数据、红线质检器与维护脚本（默认）")
-    group.add_argument("--model", action="store_true", help="调用配置的真实大模型执行 12 题端到端评测")
+    group.add_argument("--offline", action="store_true", help="离线校验元数据、红线、样例库与评测策略（默认）")
+    group.add_argument("--model", action="store_true", help="调用已配置的大模型，按执行结果评测并写入 eval/results/")
     args = parser.parse_args()
     if args.model:
-        run_model_eval()
-    else:
-        run_offline()
+        return run_model_eval()
+    run_offline()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

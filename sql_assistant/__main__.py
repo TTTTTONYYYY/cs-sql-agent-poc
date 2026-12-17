@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import date
 
-from .generator import generate_sql, save_sql_draft
+from .generator import UnsupportedRequest, format_unsupported, generate_sql, save_sql_draft
 from .loader import inspect_prompt, load_bundle
 
 
@@ -18,6 +18,13 @@ def _print_result(result):
         print("[人工复核清单]")
         for idx, item in enumerate(result["review_checklist"], 1):
             print(f"  {idx}. {item}")
+    if result.get("metrics"):
+        print("[本次指标口径]")
+        for metric in result["metrics"]:
+            updated = metric.get("updated_at") or "元数据未标注"
+            print(f"  - {metric['name']}（{metric['id']}）最近更新：{updated}")
+            print(f"    时间轴：{metric.get('date_axis', '')}")
+            print(f"    公式：{metric.get('formula', '')}")
     if result["redline_alerts"]:
         print("[红线风险提示（请人工复核）]")
         for alert in result["redline_alerts"]:
@@ -27,14 +34,30 @@ def _print_result(result):
             print(f"[提示] {warn}")
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description="客服与售后智能 SQL 生成助理（只生成代码，不直连数仓执行）")
     parser.add_argument("question", nargs="?", help="临时取数需求（中文自然语言）")
-    parser.add_argument("--as-of", type=date.fromisoformat, default=date(2026, 12, 6), help="业务基准日期 YYYY-MM-DD")
+    parser.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        default=None,
+        help="业务基准日期 YYYY-MM-DD，默认今天。评测和回放时再显式指定。",
+    )
     parser.add_argument("--show-prompt", action="store_true", help="查看实际发给大模型的纯文本元数据说明书（不含业务数据）")
     parser.add_argument("--save", nargs="?", const="auto", default=None, help="将生成的 SQL 与口径注释保存为 .sql 草稿文件（可选填路径）")
     parser.add_argument("--json", action="store_true", help="以 JSON 格式输出结果")
-    args = parser.parse_args()
+    return parser
+
+
+def resolve_as_of(value):
+    """Use the given business date, or today when the caller did not pass --as-of."""
+    return value or date.today()
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    args.as_of = resolve_as_of(args.as_of)
 
     if args.show_prompt:
         print(inspect_prompt(today=args.as_of))
@@ -65,6 +88,10 @@ def main():
         except (EOFError, KeyboardInterrupt):
             print()
             return 1 if args.question else 0
+        except UnsupportedRequest as error:
+            print("\n" + format_unsupported(error.payload), file=sys.stderr)
+            if args.question:
+                return 1
         except (ValueError, RuntimeError, OSError) as error:
             print(f"\n未能生成 SQL：{error}", file=sys.stderr)
             if args.question:
