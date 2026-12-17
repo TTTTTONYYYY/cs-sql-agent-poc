@@ -2,8 +2,8 @@
 from datetime import date, datetime
 from pathlib import Path
 
-from .llm import complete, parse_json_object
-from .loader import ROOT, build_system_prompt, load_bundle
+from .llm import parse_json_object
+from .loader import ROOT, load_bundle
 from .redline_checker import check_sql_redlines
 
 DEFAULT_HOW_TO = (
@@ -83,20 +83,10 @@ def save_sql_draft(question, result, output_path=None, drafts_dir=None):
     return target
 
 
-def run_model_turn(messages, bundle, question="", complete_fn=None):
-    """Call the model once and interpret the reply. Does not block on clarification."""
-    call = complete_fn or complete
-    raw_reply = call(messages)
-    outcome = interpret_reply(raw_reply, bundle, question=question)
-    outcome["raw"] = raw_reply
-    return outcome
-
-
-def interpret_reply(raw_reply, bundle, question=""):
-    """Turn one model JSON reply into ok, clarify, or unsupported."""
+def parse_model_status(raw_reply):
+    """Read ok / clarify / unsupported from one model reply. Does not scan SQL."""
     payload = parse_json_object(raw_reply)
     status = str(payload.get("status", "")).strip().lower()
-
     if status == "clarify":
         prompt_q = str(payload.get("clarify_question") or payload.get("clarify") or "").strip()
         if not prompt_q:
@@ -106,81 +96,81 @@ def interpret_reply(raw_reply, bundle, question=""):
             "clarify_question": prompt_q,
             "clarify_options": _string_list(payload.get("clarify_options")),
         }
-
     if status == "unsupported":
         reason = str(payload.get("reason") or payload.get("unsupported") or "超出当前元数据配置范围").strip()
-        normalized = {
+        return {
             "status": "unsupported",
             "reason": reason,
             "missing_tables": _string_list(payload.get("missing_tables")),
             "missing_columns": _string_list(payload.get("missing_columns")),
             "how_to_fix": str(payload.get("how_to_fix") or "").strip() or DEFAULT_HOW_TO,
         }
-        normalized["text"] = format_unsupported(normalized)
-        return normalized
-
     if status != "ok":
         raise ValueError(f"模型返回非预期状态 status={status!r}")
-
     sql = str(payload.get("sql") or "").strip()
     rule_summary = str(payload.get("rule_summary") or "").strip()
     if not sql or not rule_summary:
         raise ValueError("模型返回的 ok 结果缺少 sql 或 rule_summary。")
-
-    redline_alerts, warnings = check_sql_redlines(
-        sql,
-        joins=bundle["joins"],
-        tables=bundle["tables"],
-    )
     checklist = payload.get("review_checklist")
     if not isinstance(checklist, list):
         checklist = []
     tables_used = payload.get("tables_used")
     if not isinstance(tables_used, list):
         tables_used = []
-
     return {
         "status": "ok",
         "query_type": str(payload.get("query_type") or "metric"),
         "tables_used": [str(item) for item in tables_used],
-        "metrics": resolve_metrics(payload, bundle, question),
+        "metrics_used": _string_list(payload.get("metrics_used")),
         "rule_summary": rule_summary,
         "review_checklist": [str(item) for item in checklist],
         "sql": sql,
+    }
+
+
+def finalize_ok_outcome(parsed, bundle, question=""):
+    """Attach redline alerts and metric definitions after the model returned SQL."""
+    redline_alerts, warnings = check_sql_redlines(
+        parsed["sql"],
+        joins=bundle["joins"],
+        tables=bundle["tables"],
+    )
+    return {
+        "status": "ok",
+        "query_type": parsed.get("query_type") or "metric",
+        "tables_used": list(parsed.get("tables_used") or []),
+        "metrics": resolve_metrics(parsed, bundle, question),
+        "rule_summary": parsed.get("rule_summary") or "",
+        "review_checklist": list(parsed.get("review_checklist") or []),
+        "sql": parsed["sql"],
         "redline_alerts": redline_alerts,
         "warnings": warnings,
     }
 
 
 def generate_sql(question, today=None, clarify_fn=input, bundle=None, complete_fn=None):
-    """Generate review-ready SQL code for a business question without auto-repair loops."""
+    """Generate review-ready SQL. LangGraph owns clarify / refuse / redline branches."""
+    from .graph import invoke_sql_graph
+
     current_bundle = bundle or load_bundle()
     ref_date = today or date.today()
-    system_prompt = build_system_prompt(today=ref_date, bundle=current_bundle)
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": question},
-    ]
-    clarifications = 0
-
-    while True:
-        outcome = run_model_turn(messages, current_bundle, question=question, complete_fn=complete_fn)
-        messages.append({"role": "assistant", "content": outcome["raw"]})
-        status = outcome["status"]
-
-        if status == "clarify":
-            if clarifications >= 2:
-                raise RuntimeError(f"经多轮澄清仍存在歧义：{outcome['clarify_question']}")
-            clarifications += 1
-            user_answer = str(clarify_fn(outcome["clarify_question"] + " "))
-            messages.append({"role": "user", "content": user_answer})
-            continue
-
-        if status == "unsupported":
-            raise UnsupportedRequest(outcome)
-
-        outcome["clarification_rounds"] = clarifications
-        return outcome
+    final = invoke_sql_graph(
+        {"mode": "cli", "incoming_text": question},
+        bundle=current_bundle,
+        today=ref_date,
+        complete_fn=complete_fn,
+        clarify_fn=clarify_fn,
+    )
+    terminal = final.get("terminal")
+    if terminal == "unsupported":
+        raise UnsupportedRequest(final.get("outcome") or {})
+    if terminal == "limit":
+        raise RuntimeError(final.get("error_message") or "经多轮澄清仍存在歧义")
+    if terminal != "ok":
+        raise RuntimeError("生成流程未完成")
+    outcome = dict(final.get("outcome") or {})
+    outcome["clarification_rounds"] = int(final.get("clarify_rounds") or 0)
+    return outcome
 
 
 def resolve_metrics(payload, bundle, question=""):
