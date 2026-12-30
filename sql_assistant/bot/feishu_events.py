@@ -31,14 +31,30 @@ def strip_mentions(text):
     return re.sub(r"@_user_\d+", "", text or "").strip()
 
 
-def choice_from_value(value):
+def parse_card_action(value):
+    """Parse a Feishu card button payload into choice or feedback action."""
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except json.JSONDecodeError:
-            return value.strip()
+            text = value.strip()
+            return {"kind": "choice", "choice": text} if text else {"kind": "unknown"}
     if isinstance(value, dict):
-        return str(value.get("choice") or "").strip()
+        if "feedback" in value:
+            return {
+                "kind": "feedback",
+                "rating": str(value.get("feedback") or "").strip().lower(),
+                "trace_id": str(value.get("trace_id") or "").strip(),
+            }
+        if "choice" in value:
+            return {"kind": "choice", "choice": str(value.get("choice") or "").strip()}
+    return {"kind": "unknown"}
+
+
+def choice_from_value(value):
+    parsed = parse_card_action(value)
+    if parsed.get("kind") == "choice":
+        return parsed.get("choice") or ""
     return ""
 
 
@@ -73,6 +89,13 @@ def handle_feishu_event(handler, event):
             return Outgoing("error", "请发送文字描述取数需求。图片和文件我暂时不能读。")
         return handler.handle_text(key, event.get("text") or "", message_id=message_id)
     if kind == "card":
+        if "feedback" in event and event.get("feedback"):
+            return handler.handle_feedback(
+                key,
+                event.get("feedback") or "",
+                trace_id=event.get("trace_id") or "",
+                message_id=message_id,
+            )
         return handler.handle_choice(key, event.get("choice") or "", message_id=message_id)
     from .handler import Outgoing
 

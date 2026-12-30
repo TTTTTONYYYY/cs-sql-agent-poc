@@ -6,15 +6,19 @@ def clarify_card(question, options):
     return _card("需要确认口径", "orange", body, options)
 
 
-def result_card(text):
-    return _card("取数结果", "blue", text, None)
+def result_card(text, trace_id=None):
+    actions = [
+        {"label": "👍 准确可用", "type": "default", "value": {"feedback": "up", "trace_id": trace_id or ""}},
+        {"label": "👎 有误/待修正", "type": "default", "value": {"feedback": "down", "trace_id": trace_id or ""}},
+    ]
+    return _card("取数结果", "blue", text, None, raw_actions=actions)
 
 
 def refusal_card(text):
     return _card("当前配置回答不了", "red", text, None)
 
 
-def _card(title, template, markdown_text, buttons):
+def _card(title, template, markdown_text, buttons, raw_actions=None):
     elements = [{"tag": "div", "text": {"tag": "lark_md", "content": markdown_text}}]
     if buttons:
         elements.append(
@@ -28,6 +32,21 @@ def _card(title, template, markdown_text, buttons):
                         "value": {"choice": label},
                     }
                     for index, label in enumerate(buttons)
+                ],
+            }
+        )
+    elif raw_actions:
+        elements.append(
+            {
+                "tag": "action",
+                "actions": [
+                    {
+                        "tag": "button",
+                        "text": {"tag": "plain_text", "content": item["label"]},
+                        "type": item.get("type") or "default",
+                        "value": item["value"],
+                    }
+                    for item in raw_actions
                 ],
             }
         )

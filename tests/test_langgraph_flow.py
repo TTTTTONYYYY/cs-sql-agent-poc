@@ -44,7 +44,7 @@ class ScriptModel:
         return self.replies.pop(0)
 
 
-def node_names(state, script, *, mode="bot", clarify_fn=None, extra=None):
+def node_names(state, script, *, mode="bot", clarify_fn=None, extra=None, max_repair_rounds=1):
     payload = {
         "mode": mode,
         "incoming_text": state.get("incoming_text", ""),
@@ -52,6 +52,17 @@ def node_names(state, script, *, mode="bot", clarify_fn=None, extra=None):
         "turns": state.get("turns") or [],
         "pending_clarify": state.get("pending_clarify", False),
         "clarify_rounds": state.get("clarify_rounds", 0),
+        "repair_rounds": 0,
+        "max_repair_rounds": max_repair_rounds,
+        "initial_redline_alerts": [],
+        "routed_tables": [],
+        "total_tables": 0,
+        "trace_id": "",
+        "llm_calls": 0,
+        "latency_ms": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
         "last_sql": state.get("last_sql", ""),
         "last_question": state.get("last_question", ""),
     }
@@ -68,6 +79,17 @@ def node_names(state, script, *, mode="bot", clarify_fn=None, extra=None):
             "turns": payload["turns"],
             "pending_clarify": payload["pending_clarify"],
             "clarify_rounds": payload["clarify_rounds"],
+            "repair_rounds": payload["repair_rounds"],
+            "max_repair_rounds": payload["max_repair_rounds"],
+            "initial_redline_alerts": payload["initial_redline_alerts"],
+            "routed_tables": payload["routed_tables"],
+            "total_tables": payload["total_tables"],
+            "trace_id": payload["trace_id"],
+            "llm_calls": payload["llm_calls"],
+            "latency_ms": payload["latency_ms"],
+            "prompt_tokens": payload["prompt_tokens"],
+            "completion_tokens": payload["completion_tokens"],
+            "total_tokens": payload["total_tokens"],
             "last_sql": payload["last_sql"],
             "last_question": payload["last_question"],
             "raw_reply": "",
@@ -102,6 +124,7 @@ class LangGraphFlowTest(unittest.TestCase):
             "call_model",
             "interpret_status",
             "scan_redlines",
+            "repair_sql",
             "decide_clarify",
             "explain_unsupported",
             "reply",
@@ -308,6 +331,43 @@ class LangGraphFlowTest(unittest.TestCase):
                 clarify_fn=lambda _prompt: "",
             )
         self.assertIn("客服排班表", str(caught.exception))
+
+    def test_repair_sql_loop_fixes_once_and_stops_at_budget(self):
+        bad_sql = "SELECT COUNT(*) AS cnt FROM dwd_return_apply"
+        fixed_sql = "SELECT COUNT(*) AS cnt FROM dwd_return_apply WHERE delete_flag = 0"
+        script = ScriptModel([ok_reply(sql=bad_sql, summary="初稿漏过滤"), ok_reply(sql=fixed_sql, summary="已修复")])
+        names = node_names(
+            {"incoming_text": "统计退货申请单量"},
+            script,
+            max_repair_rounds=1,
+        )
+        self.assertEqual(
+            names,
+            [
+                "prepare_turn",
+                "call_model",
+                "interpret_status",
+                "scan_redlines",
+                "repair_sql",
+                "call_model",
+                "interpret_status",
+                "scan_redlines",
+                "reply",
+            ],
+        )
+        self.assertIn("delete_flag = 0", script.seen[1][-1]["content"])
+
+        exhausted = invoke_sql_graph(
+            {"mode": "bot", "incoming_text": "统计退货申请单量"},
+            bundle=load_bundle(),
+            today=AS_OF,
+            complete_fn=ScriptModel([ok_reply(sql=bad_sql), ok_reply(sql=bad_sql)]),
+            max_repair_rounds=1,
+        )
+        self.assertEqual(exhausted["terminal"], "ok")
+        self.assertEqual(exhausted["repair_rounds"], 1)
+        self.assertTrue(exhausted["outcome"]["redline_alerts"])
+        self.assertEqual(exhausted["llm_calls"], 2)
 
 
 if __name__ == "__main__":

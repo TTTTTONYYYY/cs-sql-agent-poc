@@ -4,8 +4,10 @@ import os
 import sys
 from datetime import date
 
+from ..feedback import default_feedback_store
 from ..llm import load_dotenv
 from ..loader import ROOT
+from ..telemetry import default_trace_store
 from .handler import BotHandler
 from .session import SessionStore
 
@@ -44,7 +46,12 @@ def run_feishu(as_of):
     if not app_id or not app_secret:
         print("缺少 FEISHU_APP_ID 或 FEISHU_APP_SECRET。请按 docs/飞书机器人配置.md 写入 .env，不要把密钥提交到仓库。", file=sys.stderr)
         return 2
-    handler = BotHandler(today=as_of, store=SessionStore(ROOT / "data" / "feishu_sessions"))
+    handler = BotHandler(
+        today=as_of,
+        store=SessionStore(ROOT / "data" / "feishu_sessions"),
+        feedback_store=default_feedback_store(),
+        trace_store=default_trace_store(),
+    )
     from .feishu_transport import serve
 
     print(f"飞书机器人长连接启动，业务基准日 {as_of}。按 Ctrl+C 结束。")

@@ -1,0 +1,1225 @@
+tables:
+  dwd_im_session:
+    domain: AI智能客服
+    business_meaning: 智能 IM（在线对话框）会话明细表，记录每次会话的渠道、用户与 AI 消息交互次数、转人工情况及评价。
+    grain: 一行代表一次 IM 会话（session_id 粒度）
+    refresh_mode: T-1 增量表（按 dt 分区，每天产出前一日会话数据；已排除混入旧看板的人工 IM 工单）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 已按 session_id 聚合去重，无主键重复；但包含约 30% 用户消息数为 0 的秒退空会话。
+    mandatory_filters:
+      - expression: "user_msg_cnt > 0"
+        note: "若统计接待量、解决率或平均消息数，必须限定 user_msg_cnt > 0（剔除秒退空会话）"
+        when_any_column: ["user_msg_cnt", "is_transfer_human"]
+    pitfalls:
+      - "请求量统计全部会话，但解决率的分母只能是有效对话（user_msg_cnt > 0），严禁直接用 COUNT(*)"
+      - "参评好评率分母仅限有评价会话（rating IS NOT NULL）"
+    columns:
+      - name: session_id
+        type: STRING
+        meaning: 会话唯一主键
+      - name: dt
+        type: STRING
+        meaning: 会话发生日期分区（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: channel_code
+        type: STRING
+        meaning: 咨询渠道编码
+        enums: "app=移动端App, web=官网Web, hms=生态渠道"
+      - name: user_msg_cnt
+        type: INT
+        meaning: 用户发送消息条数（0 表示触发入口后秒退的空会话）
+      - name: ai_msg_cnt
+        type: INT
+        meaning: AI 机器人回复消息条数
+      - name: is_transfer_human
+        type: INT
+        meaning: 是否转人工标志
+        enums: "1=已转人工, 0=未转人工"
+      - name: transfer_type
+        type: STRING
+        meaning: 转人工触发方
+        enums: "none=未转人工, ai_active=AI主动转接, user_manual=用户主动点击"
+      - name: rating
+        type: STRING
+        meaning: 会话结束评价结果（未评价为 NULL）
+        enums: "like=点赞好评, dislike=点踩差评"
+
+  dwd_ticket_base:
+    domain: AI智能客服
+    business_meaning: 智能工单主表，记录工单创建来源、业务主题、AI 分流/介入状态及用户满意度评价。
+    grain: 一行代表一张工单（ticket_id 粒度）
+    refresh_mode: T-1 增量表（按 dt 分区；eval_date 可能跨月晚于工单创建日期）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 已聚合到 ticket_id 粒度，但包含客服/系统代建单及差评专项单。
+    mandatory_filters:
+      - expression: "create_role = 'user'"
+        note: "统计用户侧智能工单指标时，必须过滤 create_role = 'user'"
+        when_any_column: ["ai_status", "csat_score"]
+      - expression: "scenario <> 'bad_review'"
+        note: "统计用户侧智能工单指标时，必须过滤 scenario <> 'bad_review'"
+        when_any_column: ["ai_status", "csat_score"]
+      - note: "计算 AI 介入相关比率时，分母需排除 ai_status IN ('NO_AI') 与 NULL"
+    pitfalls:
+      - "工单分流率、AI 解决率按创建日期 dt 统计；而 CSAT 好评率必须按评价提交日期 eval_date 统计"
+      - "CSAT 好评率仅统计 ai_status = 'AI_SOLVED' 且 csat_score IS NOT NULL 的工单"
+      - "注意区分 subject 仅在工单预测输入统计中限定 ('GENERAL', 'TECH')"
+    columns:
+      - name: ticket_id
+        type: STRING
+        meaning: 工单唯一主键
+      - name: dt
+        type: STRING
+        meaning: 工单创建日期（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: subject
+        type: STRING
+        meaning: 工单业务主题分类
+        enums: "GENERAL=通用售后咨询, TECH=技术故障排障"
+      - name: create_role
+        type: STRING
+        meaning: 工单创建角色
+        enums: "user=终端用户创建, agent=客服代建, system=系统自动生成"
+      - name: scenario
+        type: STRING
+        meaning: 业务场景标识
+        enums: "after_order=下单后帮助, tech_help=技术支持, bad_review=差评专项"
+      - name: ai_status
+        type: STRING
+        meaning: AI 客服处理状态（空值归为无需处理）
+        enums: "AI_SOLVED=AI独立解决, AI_HANDOFF=AI转人工, AI_ROUTED=仅分流未完整接待, NO_AI=未触发AI"
+      - name: handoff_reason
+        type: STRING
+        meaning: AI 转人工原因（仅 ai_status='AI_HANDOFF' 时有值）
+        enums: "ai_active=AI主动转人工(算AI辅助), ai_unable=AI无法处理"
+      - name: csat_score
+        type: INT
+        meaning: 满意度评分（1~5 分，未评价为 NULL；4~5 分为好评）
+      - name: eval_date
+        type: STRING
+        meaning: 满意度问卷提交日期（YYYY-MM-DD，未评价为 NULL）
+
+  dwd_ticket_reply:
+    domain: AI智能客服
+    business_meaning: 工单回复流水明细表，记录 AI 与人工坐席对工单的每一次公开回复或内部备注。
+    grain: 一行代表一条回复记录（reply_id 粒度，与 dwd_ticket_base 为 1:N 关系）
+    refresh_mode: T-1 增量表（按 reply_time 对应日期产出）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 同一工单存在多条回复（1:N）；与工单主表或催单表关联前，必须先过滤并按工单聚合或取最早/最新一条。
+    mandatory_filters:
+      - expression: "is_private = 0"
+        note: "仅统计对外公开回复，严禁计入内部备注"
+      - expression: "sender_role IN ('ai_agent', 'human_agent')"
+        note: "统计人机回复占比时必须排除 system_bot"
+        when_any_column: ["sender_role"]
+    pitfalls:
+      - "不可直接与 dwd_ticket_base 或 dwd_reminder_record 裸 JOIN，否则行数成倍膨胀"
+    columns:
+      - name: reply_id
+        type: STRING
+        meaning: 回复记录主键
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID（外键 -> dwd_ticket_base.ticket_id）
+      - name: reply_time
+        type: TIMESTAMP
+        meaning: 回复发送时间（YYYY-MM-DD HH:MM:SS）
+        duration_sensitive: true
+      - name: sender_role
+        type: STRING
+        meaning: 发送方角色
+        enums: "ai_agent=AI智能客服, human_agent=人工坐席, system_bot=系统自动通知"
+      - name: is_private
+        type: INT
+        meaning: 是否内部备注标志
+        enums: "0=对外公开回复, 1=内部私有备注"
+
+  dwd_return_apply:
+    domain: 售后退货
+    business_meaning: 退货申请单主表，记录客户发起退货申请及审核、寄回、收货、验收全流程状态与节点时间。
+    grain: 一行代表一张退货申请单（apply_id 粒度）
+    refresh_mode: 全量表（无日期分区，T-1 更新当前最新状态，需注意软删除标记）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 apply_id 唯一，但包含软删除记录（delete_flag=1）。
+    mandatory_filters:
+      - expression: "delete_flag = 0"
+        note: "必须排除软删除的无效申请"
+    pitfalls:
+      - "漏斗各环节转化率分母必须是上一环节达标量（如寄回率分母为审核通过单），严禁全用总申请量"
+      - "audit_time / return_ship_time 等未到达环节为 NULL，计算平均耗时严禁使用 COALESCE(..., 0)"
+      - "与 dwd_return_order 关联时必须先对订单表去重，禁止直接 JOIN"
+    columns:
+      - name: apply_id
+        type: STRING
+        meaning: 退货申请单唯一主键
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: status
+        type: INT
+        meaning: 退货申请流转状态（注意：不同于 RMA 表的 status）
+        enums: "1=待审核, 2=待客户寄回, 3=驳回, 4=已寄出, 5=已收货, 6=验收通过退款中, 7=验收不通过, 8=已完成, 9=已关闭"
+      - name: apply_time
+        type: TIMESTAMP
+        meaning: 提交退货申请时间
+        duration_sensitive: true
+      - name: audit_time
+        type: TIMESTAMP
+        meaning: 审核完成时间（未审核为 NULL）
+        note: 计算平均审核耗时需保证 apply_time 和 audit_time 均非空，严禁填 0
+        duration_sensitive: true
+      - name: return_ship_time
+        type: TIMESTAMP
+        meaning: 客户实际寄出时间（未寄出为 NULL）
+        duration_sensitive: true
+      - name: delivery_time
+        type: TIMESTAMP
+        meaning: 仓库收货时间（未收货为 NULL）
+        duration_sensitive: true
+      - name: acceptance_time
+        type: TIMESTAMP
+        meaning: 仓库验收完成时间（未验收为 NULL）
+        duration_sensitive: true
+      - name: delete_flag
+        type: INT
+        meaning: 软删除标记
+        enums: "0=有效记录, 1=已软删除"
+
+  dwd_return_order:
+    domain: 售后退货
+    business_meaning: 退货订单与退款执行明细表，记录对应退货申请的物流执行单与实际退款金额、退款状态。
+    grain: 一行代表一条退货订单记录（return_order_id 粒度，与 dwd_return_apply 为 1:N 关系）
+    refresh_mode: 全量表（无日期分区，状态随退款进度更新）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一张退货申请单（apply_id）可能重开或多拆产生多条退货订单，直接按 apply_id 关联必然导致金额与行数膨胀；必须按 created_at DESC, return_order_id DESC 取 ROW_NUMBER() = 1 最新一条。
+    mandatory_filters:
+      - expression: "refund_failed = 0"
+        note: "统计成功退款总金额时限定退款未失败"
+        when_any_column: ["refund_amount"]
+      - expression: "refund_time IS NOT NULL"
+        note: "统计成功退款总金额时限定已退款"
+        when_any_column: ["refund_amount"]
+    pitfalls:
+      - "存在 1:N 重复历史快照，严禁不经 ROW_NUMBER() 去重直接与 dwd_return_apply JOIN"
+    columns:
+      - name: return_order_id
+        type: STRING
+        meaning: 退货订单主键
+      - name: apply_id
+        type: STRING
+        meaning: 关联退货申请单 ID（外键 -> dwd_return_apply.apply_id）
+      - name: created_at
+        type: TIMESTAMP
+        meaning: 退货订单创建时间（用于同 apply_id 去重排序）
+      - name: refund_amount
+        type: DECIMAL
+        meaning: 统一记账币种的实际退款金额
+      - name: refund_time
+        type: TIMESTAMP
+        meaning: 实际退款成功时间（未退款为 NULL）
+      - name: refund_failed
+        type: INT
+        meaning: 退款失败标记
+        enums: "0=正常/成功, 1=退款失败"
+
+  dwd_rma_base:
+    domain: 售后RMA
+    business_meaning: RMA 售后工单主表，记录退换货/补发类型、当前状态、提交时间及总处理时长。
+    grain: 一行代表一张 RMA 服务单（rma_id 粒度）
+    refresh_mode: T-1 全量快照表（按 dt 分区取最新快照；注意对比 NOW() 时效与 T-1 快照口径差异）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 在单个 dt 快照分区内 rma_id 唯一；跨分区查询必须取最新分区，否则整表翻倍。
+    partition:
+      column: dt
+      strategy: latest_snapshot
+      predicate: "dt = (SELECT MAX(dt) FROM dwd_rma_base)"
+      note: "T-1 全量快照。查询必须取最新分区，不要写死具体日期。"
+    mandatory_filters:
+      - expression: "status NOT IN (1, 5)"
+        note: "必须排除待提交(1)与已废弃(5)单据"
+    pitfalls:
+      - "五日净闭环率不是自然日 5 天，而是总处理时长扣除首个发货任务耗时 <= 432000 秒（5 天），且仅针对 biz_type = 'return_exchange'"
+      - "未闭环单据 total_handle_sec 为 NULL，算平均处理时长严禁填 0"
+      - "分区使用 dt = (SELECT MAX(dt) FROM dwd_rma_base)，禁止写死日期"
+    columns:
+      - name: rma_id
+        type: STRING
+        meaning: RMA 服务单唯一主键
+      - name: dt
+        type: STRING
+        meaning: T-1 快照分区日期（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内(无退换货业务), OVERSEAS=海外"
+      - name: biz_type
+        type: STRING
+        meaning: RMA 业务分类
+        enums: "return_exchange=退换货, reship=补发"
+      - name: status
+        type: INT
+        meaning: RMA 单状态（注意：不同于退货申请表的 status）
+        enums: "1=待提交, 2=处理中, 3=已完成, 5=已废弃"
+      - name: submit_time
+        type: TIMESTAMP
+        meaning: 提交审核时间
+        duration_sensitive: true
+      - name: first_response_time
+        type: TIMESTAMP
+        meaning: 首次有效响应时间（未响应为 NULL）
+        duration_sensitive: true
+      - name: total_handle_sec
+        type: INT
+        meaning: 从提交到关单的总处理耗时（秒；未完成为 NULL）
+        note: 计算平均时长严禁 COALESCE(..., 0)
+        duration_sensitive: true
+      - name: complete_time
+        type: TIMESTAMP
+        meaning: 关单完成时间（未完成为 NULL）
+
+  dwd_rma_task:
+    domain: 售后RMA
+    business_meaning: RMA 子任务执行明细表，记录每张 RMA 单下的发货、审核等拆解任务及排序耗时。
+    grain: 一行代表一个子任务（task_id 粒度，与 dwd_rma_base 为 1:N 关系）
+    refresh_mode: 全量表（无日期分区，T-1 同步最新任务状态）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一张 RMA 单对应多个子任务（1:N）；计算首响或五日净闭环时，必须按 sort ASC 取 ROW_NUMBER() = 1 的首个任务后再与 dwd_rma_base 关联。
+    mandatory_filters: []
+    pitfalls:
+      - "严禁与 dwd_rma_base 直接裸 JOIN，否则一张 RMA 单会分裂成多行导致闭环率分母膨胀"
+    columns:
+      - name: task_id
+        type: STRING
+        meaning: 任务主键
+      - name: rma_id
+        type: STRING
+        meaning: 关联 RMA 单号（外键 -> dwd_rma_base.rma_id）
+      - name: sort
+        type: INT
+        meaning: 任务执行顺序号（1 为首个任务，升序排列）
+      - name: task_start_time
+        type: TIMESTAMP
+        meaning: 任务开始时间
+      - name: task_end_time
+        type: TIMESTAMP
+        meaning: 任务完成时间
+      - name: task_duration_sec
+        type: INT
+        meaning: 单个任务耗时（秒；用于净处理时长中扣除首个发货任务耗时）
+        duration_sensitive: true
+        allow_zero_fill: true
+
+  dwd_reminder_record:
+    domain: 售后催单
+    business_meaning: 客户催单事件记录表，记录客户对在途工单发起催单的时间点。
+    grain: 一行代表一次催单事件（reminder_id 粒度；同一工单可多次催单）
+    refresh_mode: T-1 增量表（按 reminder_time 对应日期产出）
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 同一个 ticket_id 可能产生多次催单事件；关联 dwd_ticket_reply 找首次公开回复时，必须按 reminder_id 分区并限定 reply_time >= reminder_time。
+    mandatory_filters:
+      - expression: "ticket_status <> 'Closed'"
+        note: "已关闭工单不纳入催单响应统计"
+    pitfalls:
+      - "未收到回复的催单，响应时长保留为 NULL，求平均响应时长时严禁填 0"
+    columns:
+      - name: reminder_id
+        type: STRING
+        meaning: 催单事件主键
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID（外键 -> dwd_ticket_base.ticket_id）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: ticket_status
+        type: STRING
+        meaning: 催单时工单状态
+        enums: "Open=处理中, Resolved=已解决, Closed=已关闭"
+      - name: reminder_time
+        type: TIMESTAMP
+        meaning: 客户发起催单时间
+        duration_sensitive: true
+
+  dwd_waybill_track:
+    domain: 物流与维修
+    business_meaning: 售后逆向与正向运单主表，记录承运商、寄出时间、签收时间及物流异常标记。
+    grain: 一行代表一张运单（waybill_id 粒度）
+    refresh_mode: 全量表（T-1 更新最新物流状态，含软删除标记）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 waybill_id 唯一，但包含软删除（delete_flag=1）与异常件（is_exception=1）。
+    mandatory_filters:
+      - expression: "delete_flag = 0"
+        note: "必须排除软删除运单"
+    pitfalls:
+      - "计算正常物流耗时时必须排除异常运单 is_exception = 0，且仅统计已签收（sign_time IS NOT NULL），严禁对 sign_time 填 0"
+      - "不要为了查整体耗时去关联 1:N 的 dwd_waybill_node"
+    columns:
+      - name: waybill_id
+        type: STRING
+        meaning: 运单唯一主键
+      - name: rma_id
+        type: STRING
+        meaning: 关联 RMA 单号
+      - name: apply_id
+        type: STRING
+        meaning: 关联退货申请单号
+      - name: carrier_code
+        type: STRING
+        meaning: 承运商编码
+        enums: "DHL=DHL国际, UPS=UPS快递, SF=顺丰速运"
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: ship_time
+        type: TIMESTAMP
+        meaning: 实际发货/揽收时间
+        duration_sensitive: true
+      - name: sign_time
+        type: TIMESTAMP
+        meaning: 客户或仓库签收时间（未签收为 NULL）
+        duration_sensitive: true
+      - name: is_exception
+        type: INT
+        meaning: 是否物流异常件
+        enums: "0=正常, 1=异常(丢件/退回)"
+      - name: delete_flag
+        type: INT
+        meaning: 软删除标记
+        enums: "0=有效, 1=已删除"
+
+  dwd_waybill_node:
+    domain: 物流与维修
+    business_meaning: 运单物流轨迹节点明细表（1:N），记录每次扫描节点。
+    grain: 一行代表一次轨迹扫描（node_id 粒度，与 dwd_waybill_track 为 1:N 关系）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一条运单包含多个轨迹节点，禁止与主表直接裸 JOIN。
+    mandatory_filters: []
+    columns:
+      - name: node_id
+        type: STRING
+        meaning: 轨迹节点主键
+      - name: waybill_id
+        type: STRING
+        meaning: 关联运单 ID
+      - name: node_code
+        type: STRING
+        meaning: 节点编码
+        enums: "PICKUP=揽收, TRANSIT=运输中, CUSTOMS=清关, DELIVERED=已妥投"
+      - name: node_time
+        type: TIMESTAMP
+        meaning: 节点触发时间
+
+  dwd_repair_center_order:
+    domain: 物流与维修
+    business_meaning: 线下维修中心工单主表，记录送修网点、保修标志、维修状态、收件与完修时间及人工费。
+    grain: 一行代表一张维修单（repair_id 粒度）
+    refresh_mode: T-1 全量快照表（按 dt 分区取最新快照）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 单 dt 分区内 repair_id 唯一；跨分区必须限定最新 dt。
+    partition:
+      column: dt
+      strategy: latest_snapshot
+      predicate: "dt = (SELECT MAX(dt) FROM dwd_repair_center_order)"
+      note: "T-1 全量快照。必须取最新分区，不要写死日期。"
+    mandatory_filters:
+      - expression: "repair_status NOT IN ('CANCELLED')"
+        note: "必须排除已取消维修单"
+    pitfalls:
+      - "未完修或缺失 finish_time 时严禁 COALESCE(..., 0)"
+      - "与 dwd_repair_part_usage 为 1:N 关系，必须先按 repair_id 预聚合备件成本再 LEFT JOIN"
+    columns:
+      - name: repair_id
+        type: STRING
+        meaning: 维修单唯一主键
+      - name: dt
+        type: STRING
+        meaning: T-1 快照分区日期（YYYY-MM-DD）
+      - name: rma_id
+        type: STRING
+        meaning: 关联 RMA 单号
+      - name: site_id
+        type: STRING
+        meaning: 维修中心网点 ID
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: fault_category
+        type: STRING
+        meaning: 故障大类
+      - name: is_warranty
+        type: INT
+        meaning: 是否保内维修
+        enums: "1=保内免费维修, 0=保外付费维修"
+      - name: repair_status
+        type: STRING
+        meaning: 维修流转状态
+        enums: "RECEIVED=已收件, REPAIRING=维修中, FINISHED=已完成, CANCELLED=已取消"
+      - name: receive_time
+        type: TIMESTAMP
+        meaning: 维修中心收件时间
+        duration_sensitive: true
+      - name: finish_time
+        type: TIMESTAMP
+        meaning: 维修完成时间（未完成为 NULL）
+        duration_sensitive: true
+      - name: labor_cost_usd
+        type: DECIMAL
+        meaning: 人工工时费（美元）
+
+  dwd_repair_part_usage:
+    domain: 物流与维修
+    business_meaning: 维修中心备件领用明细表，记录每张维修单消耗的零配件数量和单价。
+    grain: 一行代表一条备件领用记录（usage_id 粒度，与 dwd_repair_center_order 为 1:N 关系）
+    refresh_mode: 全量表
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 同一张维修单可能领用多种零配件（1:N）；无领料单的维修单在此表无记录。
+    mandatory_filters: []
+    pitfalls:
+      - "与维修单主表关联前必须先按 repair_id 预聚合 SUM(part_qty * unit_cost_usd)"
+    columns:
+      - name: usage_id
+        type: STRING
+        meaning: 领用流水主键
+      - name: repair_id
+        type: STRING
+        meaning: 关联维修单 ID
+      - name: part_sku
+        type: STRING
+        meaning: 备件 SKU 编码
+      - name: part_qty
+        type: INT
+        meaning: 领用数量
+      - name: unit_cost_usd
+        type: DECIMAL
+        meaning: 备件单位成本（美元）
+      - name: is_free_warranty
+        type: INT
+        meaning: 是否保修免费备件
+        enums: "1=免费, 0=付费"
+
+  dim_warehouse_site:
+    domain: 物流与维修
+    business_meaning: 售后退货仓与维修中心网点维表。
+    grain: 一行代表一个网点（site_id 粒度）
+    refresh_mode: 全量维表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 site_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: site_id
+        type: STRING
+        meaning: 网点主键
+      - name: site_name
+        type: STRING
+        meaning: 网点名称
+      - name: region
+        type: STRING
+        meaning: 所属大区
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: country_code
+        type: STRING
+        meaning: 国家编码
+      - name: site_type
+        type: STRING
+        meaning: 网点类型
+        enums: "RETURN_HUB=退货仓, REPAIR_CENTER=维修中心"
+
+  dwd_customs_clearance:
+    domain: 物流与维修
+    business_meaning: 跨境售后清关查验与关税记录表。
+    grain: 一行代表一次清关记录（clearance_id 粒度）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 clearance_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: clearance_id
+        type: STRING
+        meaning: 清关记录主键
+      - name: waybill_id
+        type: STRING
+        meaning: 关联运单 ID
+      - name: region
+        type: STRING
+        meaning: 业务区域
+      - name: hold_time
+        type: TIMESTAMP
+        meaning: 扣关开始时间
+        duration_sensitive: true
+      - name: release_time
+        type: TIMESTAMP
+        meaning: 放行时间（未放行为 NULL）
+        duration_sensitive: true
+      - name: duty_usd
+        type: DECIMAL
+        meaning: 关税金额（美元）
+
+  dwd_sales_order:
+    domain: 订单与质保
+    business_meaning: 官网及直营电商销售订单主表，记录订单支付状态、实付金额（美元）及内部测试单标识。
+    grain: 一行代表一张销售订单（order_id 粒度）
+    refresh_mode: T-1 增量表（按 order_time 产出）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 order_id 唯一，但包含内部测试单（is_test_order=1）与已取消单。
+    mandatory_filters:
+      - expression: "is_test_order = 0"
+        note: "必须排除内部测试订单"
+    pitfalls:
+      - "与 dwd_order_item 为 1:N 关系，严禁直接裸 JOIN 后对主表订单数或 pay_amount_usd 求和"
+    columns:
+      - name: order_id
+        type: STRING
+        meaning: 销售订单主键
+      - name: user_id
+        type: STRING
+        meaning: 下单用户 ID
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: channel
+        type: STRING
+        meaning: 销售渠道
+      - name: order_time
+        type: TIMESTAMP
+        meaning: 下单时间
+      - name: pay_amount_usd
+        type: DECIMAL
+        meaning: 订单实付总金额（美元，订单粒度）
+      - name: order_status
+        type: STRING
+        meaning: 订单状态
+        enums: "PAID=已支付, SHIPPED=已发货, CANCELLED=已取消, REFUNDED=已退款"
+      - name: is_test_order
+        type: INT
+        meaning: 是否测试订单
+        enums: "0=真实订单, 1=测试订单"
+
+  dwd_order_item:
+    domain: 订单与质保
+    business_meaning: 销售订单商品行明细表（1:N），记录每件商品 SKU、产线与商品行金额（美元）。
+    grain: 一行代表一条订单商品行（order_item_id 粒度，与 dwd_sales_order 为 1:N 关系）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 一张订单可购买多件商品（1:N），不可与主表直接裸 JOIN 统计订单数或主表金额。
+    mandatory_filters: []
+    columns:
+      - name: order_item_id
+        type: STRING
+        meaning: 订单明细行主键
+      - name: order_id
+        type: STRING
+        meaning: 关联销售订单 ID
+      - name: sku_code
+        type: STRING
+        meaning: 商品 SKU 编码
+      - name: product_line
+        type: STRING
+        meaning: 产品线
+        enums: "PRINTER=3D打印机, FILAMENT=耗材, ACCESSORY=配件"
+      - name: qty
+        type: INT
+        meaning: 购买件数
+      - name: item_amount_usd
+        type: DECIMAL
+        meaning: 商品明细行金额（美元）
+
+  dwd_device_activation:
+    domain: 订单与质保
+    business_meaning: 硬件设备联网激活与质保期档案表，记录设备序列号、对应 SKU 与质保到期日。
+    grain: 一行代表一台设备（sn_code 粒度）
+    refresh_mode: T-1 全量快照表（按 dt 取最新快照）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 单 dt 分区内 sn_code 唯一，跨分区必须取 MAX(dt)。
+    partition:
+      column: dt
+      strategy: latest_snapshot
+      predicate: "dt = (SELECT MAX(dt) FROM dwd_device_activation)"
+      note: "T-1 全量快照，必须取最新分区。"
+    mandatory_filters: []
+    columns:
+      - name: sn_code
+        type: STRING
+        meaning: 设备唯一序列号
+      - name: dt
+        type: STRING
+        meaning: T-1 快照分区日期
+      - name: order_id
+        type: STRING
+        meaning: 关联购买订单 ID
+      - name: sku_code
+        type: STRING
+        meaning: 关联商品 SKU 编码
+      - name: region
+        type: STRING
+        meaning: 激活区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: activate_date
+        type: STRING
+        meaning: 首次联网激活日期
+      - name: warranty_end_date
+        type: STRING
+        meaning: 质保截止日期
+      - name: is_refurbished
+        type: INT
+        meaning: 是否官翻机
+        enums: "0=全新机, 1=官翻机"
+
+  dwd_warranty_claim:
+    domain: 订单与质保
+    business_meaning: 质保理赔申请单表，记录设备 sn_code 发起质保理赔的审批状态与赔付金额（美元）。
+    grain: 一行代表一张质保理赔单（claim_id 粒度）
+    refresh_mode: 全量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 claim_id 唯一，需排除作废单 VOID；按产线统计需通过 sn_code 关联 dwd_device_activation 与 dim_product_sku。
+    mandatory_filters:
+      - expression: "claim_status <> 'VOID'"
+        note: "必须排除已作废理赔单"
+    columns:
+      - name: claim_id
+        type: STRING
+        meaning: 质保理赔单主键
+      - name: sn_code
+        type: STRING
+        meaning: 申请理赔设备序列号
+      - name: rma_id
+        type: STRING
+        meaning: 关联 RMA 单号
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: claim_time
+        type: TIMESTAMP
+        meaning: 提交理赔申请时间
+      - name: approve_time
+        type: TIMESTAMP
+        meaning: 审批通过时间（未通过为 NULL）
+        duration_sensitive: true
+      - name: claim_status
+        type: STRING
+        meaning: 理赔审批状态
+        enums: "PENDING=审批中, APPROVED=已通过, REJECTED=已驳回, VOID=已作废"
+      - name: payout_usd
+        type: DECIMAL
+        meaning: 理赔赔付金额（美元）
+
+  dim_product_sku:
+    domain: 订单与质保
+    business_meaning: 硬件与耗材商品主数据维表，记录 SKU 所属产线和产品系列。
+    grain: 一行代表一个 SKU（sku_code 粒度）
+    refresh_mode: 全量维表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 sku_code 唯一。
+    mandatory_filters: []
+    columns:
+      - name: sku_code
+        type: STRING
+        meaning: SKU 主键编码
+      - name: sku_name
+        type: STRING
+        meaning: 商品名称
+      - name: product_line
+        type: STRING
+        meaning: 产品大类产线
+        enums: "PRINTER=3D打印机, FILAMENT=耗材, ACCESSORY=配件"
+      - name: series
+        type: STRING
+        meaning: 产品系列（如 X1 / P1 / A1）
+      - name: launch_date
+        type: STRING
+        meaning: 上市日期
+
+  dwd_refund_ledger:
+    domain: 订单与质保
+    business_meaning: 财务口径全渠道退款总账表，涵盖退货退款（RETURN）、体验补偿金（GOODWILL）和价保补差（PRICE_ADJ）。
+    grain: 一行代表一笔财务退款入账流水（ledger_id 粒度）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 ledger_id 唯一，需排除冲红作废流水（is_reversed=1）。
+    mandatory_filters:
+      - expression: "is_reversed = 0"
+        note: "必须排除冲红作废的财务流水"
+    pitfalls:
+      - "注意与售后退货订单表 dwd_return_order 口径区别：本表是财务入账总账，含补偿金和价保"
+    columns:
+      - name: ledger_id
+        type: STRING
+        meaning: 财务退款流水主键
+      - name: order_id
+        type: STRING
+        meaning: 关联销售订单 ID
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: refund_source
+        type: STRING
+        meaning: 退款来源分类
+        enums: "RETURN=退货退款, GOODWILL=客诉补偿退款, PRICE_ADJ=价保补差"
+      - name: refund_usd
+        type: DECIMAL
+        meaning: 退款入账金额（美元）
+      - name: settled_time
+        type: TIMESTAMP
+        meaning: 财务结算入账时间
+      - name: is_reversed
+        type: INT
+        meaning: 是否冲红作废
+        enums: "0=有效入账, 1=已冲红作废"
+
+  dwd_agent_shift:
+    domain: 质检与排班
+    business_meaning: 人工客服坐席排班与出勤工时表，记录在线时长、小休时长及培训班次标记。
+    grain: 一行代表一位坐席的一个班次（shift_id 粒度）
+    refresh_mode: T-1 增量表（按 dt 分区）
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 shift_id 唯一，包含新人培训班次（is_training=1）。
+    mandatory_filters:
+      - expression: "is_training = 0"
+        note: "统计一线运营排班工时与休息占比时必须排除培训班次"
+    columns:
+      - name: shift_id
+        type: STRING
+        meaning: 班次主键
+      - name: agent_id
+        type: STRING
+        meaning: 坐席 ID
+      - name: dt
+        type: STRING
+        meaning: 排班日期（YYYY-MM-DD）
+      - name: region
+        type: STRING
+        meaning: 业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: team_name
+        type: STRING
+        meaning: 坐席小组名称
+      - name: online_sec
+        type: INT
+        meaning: 总在线签入时长（秒）
+      - name: break_sec
+        type: INT
+        meaning: 小休与离席时长（秒）
+      - name: is_training
+        type: INT
+        meaning: 是否培训班次
+        enums: "0=正式值班, 1=培训班次"
+
+  dwd_qa_inspection:
+    domain: 质检与排班
+    business_meaning: 客服服务质量质检抽检表，记录质检得分、致命红线错误及申诉推翻状态。
+    grain: 一行代表一次质检记录（qa_id 粒度）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 qa_id 唯一；包含 AI 机器人抽检记录及申诉已推翻记录，需关联 dim_agent_profile 区分人机。
+    mandatory_filters:
+      - expression: "is_appealed_overturned = 0"
+        note: "必须排除申诉推翻的无效质检单"
+    columns:
+      - name: qa_id
+        type: STRING
+        meaning: 质检单主键
+      - name: ticket_id
+        type: STRING
+        meaning: 被抽检工单 ID
+      - name: agent_id
+        type: STRING
+        meaning: 被抽检坐席 ID（外键 -> dim_agent_profile.agent_id）
+      - name: qa_date
+        type: STRING
+        meaning: 质检完成日期（YYYY-MM-DD）
+      - name: qa_score
+        type: INT
+        meaning: 质检评分（0~100）
+      - name: has_fatal_error
+        type: INT
+        meaning: 是否命中致命错误
+        enums: "0=无, 1=命中致命错误"
+      - name: is_appealed_overturned
+        type: INT
+        meaning: 是否申诉推翻
+        enums: "0=有效质检, 1=已申诉推翻"
+
+  dwd_escalation_log:
+    domain: 质检与排班
+    business_meaning: 疑难工单升级流转日志表，记录 L1/L2/L3 升级时间与解决时间。
+    grain: 一行代表一次升级记录（esc_id 粒度）
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 esc_id 唯一。
+    mandatory_filters:
+      - expression: "is_valid = 1"
+        note: "排除误升级测试记录"
+    columns:
+      - name: esc_id
+        type: STRING
+        meaning: 升级日志主键
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID
+      - name: region
+        type: STRING
+        meaning: 业务区域
+      - name: esc_time
+        type: TIMESTAMP
+        meaning: 升级发起时间
+        duration_sensitive: true
+      - name: resolve_time
+        type: TIMESTAMP
+        meaning: 升级解决时间
+        duration_sensitive: true
+      - name: esc_level
+        type: STRING
+        meaning: 升级层级
+        enums: "L1=一线, L2=二线技术, L3=研发专家"
+      - name: is_valid
+        type: INT
+        meaning: 是否有效升级
+        enums: "1=有效, 0=无效"
+
+  dwd_csat_survey_raw:
+    domain: 质检与排班
+    business_meaning: 满意度调查原始回收明细（未清洗去重，含重复提交，官方工单好评率请使用 dwd_ticket_base）。
+    grain: 一行代表一条原始问卷记录
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 存在同一工单多次评价与未归因渠道，官方智能工单 AI 好评率应优先查询 dwd_ticket_base。
+    mandatory_filters: []
+    columns:
+      - name: survey_id
+        type: STRING
+        meaning: 问卷提交 ID
+      - name: ticket_id
+        type: STRING
+        meaning: 关联工单 ID
+      - name: channel
+        type: STRING
+        meaning: 回收渠道
+      - name: submit_time
+        type: TIMESTAMP
+        meaning: 问卷提交时间
+      - name: score
+        type: INT
+        meaning: 原始打分
+      - name: is_duplicate
+        type: INT
+        meaning: 是否重复提交
+
+  dim_agent_profile:
+    domain: 质检与排班
+    business_meaning: 客服坐席与 AI 机器人档案维表，记录所属业务区域、技能组与人机类型。
+    grain: 一行代表一个坐席或 AI 账号（agent_id 粒度）
+    refresh_mode: 全量维表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 agent_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: agent_id
+        type: STRING
+        meaning: 坐席唯一 ID
+      - name: region
+        type: STRING
+        meaning: 所属业务区域
+        enums: "CN=国内, OVERSEAS=海外"
+      - name: skill_group
+        type: STRING
+        meaning: 技能组
+      - name: hire_date
+        type: STRING
+        meaning: 入职日期
+      - name: is_ai_bot
+        type: INT
+        meaning: 是否 AI 机器人账号
+        enums: "0=人工坐席, 1=AI机器人"
+
+  dwd_kb_hit_log:
+    domain: 质检与排班
+    business_meaning: AI 客服知识库召回与点踩/有用点击日志表。
+    grain: 一行代表一次知识库召回事件
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 hit_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: hit_id
+        type: STRING
+        meaning: 召回事件 ID
+      - name: session_id
+        type: STRING
+        meaning: 关联 IM 会话 ID
+      - name: doc_id
+        type: STRING
+        meaning: 知识文档 ID
+      - name: dt
+        type: STRING
+        meaning: 日期分区
+      - name: hit_score
+        type: DECIMAL
+        meaning: 向量相似度得分
+      - name: is_helpful
+        type: INT
+        meaning: 是否有用标记
+
+  ods_return_apply_raw:
+    domain: 原始贴源层
+    business_meaning: 退货申请业务库贴源原始日志（未去重未清洗，禁止直接用于正式退货漏斗指标，请使用 dwd_return_apply）。
+    grain: 一行代表一次状态变更流水
+    refresh_mode: 实时 CDC 增量流水
+    updated_at: "2026-12-06"
+    has_duplicates: true
+    dedup_note: 贴源 CDC 流水表，同一 apply_id 有大量重复变更，严禁替代 dwd_return_apply。
+    mandatory_filters: []
+    columns:
+      - name: log_id
+        type: STRING
+        meaning: 流水 ID
+      - name: apply_id
+        type: STRING
+        meaning: 退货申请 ID
+      - name: region
+        type: STRING
+        meaning: 区域
+      - name: raw_status
+        type: INT
+        meaning: 原始状态码
+      - name: op_time
+        type: TIMESTAMP
+        meaning: 变更时间
+
+  ods_im_chat_log_raw:
+    domain: 原始贴源层
+    business_meaning: IM 对话原始消息流表（消息粒度，非会话粒度；智能 IM 解决率请使用 dwd_im_session）。
+    grain: 一行代表一条聊天消息
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 消息级明细，不能直接 COUNT(*) 当会话解决率。
+    mandatory_filters: []
+    columns:
+      - name: msg_id
+        type: STRING
+        meaning: 消息 ID
+      - name: session_id
+        type: STRING
+        meaning: 会话 ID
+      - name: dt
+        type: STRING
+        meaning: 日期分区
+      - name: msg_text_len
+        type: INT
+        meaning: 消息长度
+
+  ads_cs_monthly_kpi_bak:
+    domain: 历史废弃看板
+    business_meaning: 2025 年旧版客服月度汇总备份表（已停更废弃，禁止用于现网指标统计）。
+    grain: 一行代表一个区域月份
+    refresh_mode: 已停更
+    updated_at: "2025-12-31"
+    has_duplicates: false
+    dedup_note: 历史备份表，口径已过期。
+    mandatory_filters: []
+    columns:
+      - name: month_str
+        type: STRING
+        meaning: 月份
+      - name: region
+        type: STRING
+        meaning: 区域
+      - name: old_solve_rate
+        type: DECIMAL
+        meaning: 旧口径解决率
+
+  ads_rma_weekly_report:
+    domain: 历史废弃看板
+    business_meaning: 旧版 RMA 周报中间汇总表（未扣除首任务耗时，已被 dwd_rma_base 替代）。
+    grain: 一行代表一个周区域
+    refresh_mode: 已停更
+    updated_at: "2026-06-01"
+    has_duplicates: false
+    dedup_note: 历史中间表。
+    mandatory_filters: []
+    columns:
+      - name: week_start
+        type: STRING
+        meaning: 周起始日
+      - name: region
+        type: STRING
+        meaning: 区域
+      - name: rma_close_rate
+        type: DECIMAL
+        meaning: 旧闭环率
+
+  dwd_coupon_issue:
+    domain: 营销与社区
+    business_meaning: 售后安抚优惠券发放记录表。
+    grain: 一行代表一张发放记录
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 issue_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: issue_id
+        type: STRING
+        meaning: 发放记录 ID
+      - name: user_id
+        type: STRING
+        meaning: 用户 ID
+      - name: dt
+        type: STRING
+        meaning: 发放日期
+      - name: face_value_usd
+        type: DECIMAL
+        meaning: 券面额（美元）
+
+  dwd_member_points:
+    domain: 营销与社区
+    business_meaning: 用户积分变动流水表。
+    grain: 一行代表一笔积分变动
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 point_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: point_id
+        type: STRING
+        meaning: 积分流水 ID
+      - name: user_id
+        type: STRING
+        meaning: 用户 ID
+      - name: dt
+        type: STRING
+        meaning: 日期
+      - name: delta_points
+        type: INT
+        meaning: 积分变动值
+
+  dwd_firmware_ota_log:
+    domain: 营销与社区
+    business_meaning: 设备固件 OTA 升级成功与失败记录表。
+    grain: 一行代表一次 OTA 升级记录
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 ota_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: ota_id
+        type: STRING
+        meaning: 升级记录 ID
+      - name: sn_code
+        type: STRING
+        meaning: 设备序列号
+      - name: dt
+        type: STRING
+        meaning: 升级日期
+      - name: is_success
+        type: INT
+        meaning: 是否升级成功
+
+  dwd_community_post:
+    domain: 营销与社区
+    business_meaning: 官方用户社区发帖与故障求助贴明细表。
+    grain: 一行代表一篇社区帖子
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 主键 post_id 唯一。
+    mandatory_filters: []
+    columns:
+      - name: post_id
+        type: STRING
+        meaning: 帖子 ID
+      - name: user_id
+        type: STRING
+        meaning: 发帖人 ID
+      - name: dt
+        type: STRING
+        meaning: 发帖日期
+      - name: view_cnt
+        type: INT
+        meaning: 浏览量
+
+  dwd_b2b_dealer_order:
+    domain: B2B与调研
+    business_meaning: B2B 经销商批量采购订单表（非终端消费者直销订单；官网直营销售订单请用 dwd_sales_order）。
+    grain: 一行代表一张经销商采购单
+    refresh_mode: T-1 增量表
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 仅包含 B2B 代理商大宗订单。
+    mandatory_filters: []
+    columns:
+      - name: dealer_order_id
+        type: STRING
+        meaning: 经销商订单 ID
+      - name: region
+        type: STRING
+        meaning: 区域
+      - name: order_time
+        type: TIMESTAMP
+        meaning: 下单时间
+      - name: contract_amount_usd
+        type: DECIMAL
+        meaning: 合同金额（美元）
+
+  dwd_nps_quarterly:
+    domain: B2B与调研
+    business_meaning: 季度品牌净推荐值（NPS）抽样问卷表（非工单日常 CSAT 好评率）。
+    grain: 一行代表一份季度 NPS 问卷
+    refresh_mode: 按季度更新
+    updated_at: "2026-12-06"
+    has_duplicates: false
+    dedup_note: 季度调研，与日常工单 CSAT 不同。
+    mandatory_filters: []
+    columns:
+      - name: nps_id
+        type: STRING
+        meaning: 问卷 ID
+      - name: region
+        type: STRING
+        meaning: 区域
+      - name: quarter
+        type: STRING
+        meaning: 所属季度
+      - name: nps_score
+        type: INT
+        meaning: 0~10 推荐分

@@ -236,7 +236,7 @@ def _order_rows():
 
 
 def _rma_rows():
-    def row(rid, dt, region, biz, status, submit, total, complete):
+    def row(rid, dt, region, biz, status, submit, total, complete, first_resp=None):
         return {
             "rma_id": rid,
             "dt": dt,
@@ -244,19 +244,19 @@ def _rma_rows():
             "biz_type": biz,
             "status": status,
             "submit_time": submit,
-            "first_response_time": None,
+            "first_response_time": first_resp,
             "total_handle_sec": total,
             "complete_time": complete,
         }
 
     return [
-        row("r1", "2026-12-01", "OVERSEAS", "return_exchange", 3, "2026-11-02 00:00:00", 100000, "2026-11-08 00:00:00"),
-        row("r1", "2026-12-04", "OVERSEAS", "return_exchange", 3, "2026-11-02 00:00:00", 500000, "2026-11-10 00:00:00"),
-        row("r2", "2026-12-04", "OVERSEAS", "return_exchange", 2, "2026-11-05 00:00:00", None, None),
-        row("r3", "2026-12-04", "OVERSEAS", "reship", 3, "2026-11-06 00:00:00", 10000, "2026-11-07 00:00:00"),
-        row("r4", "2026-12-04", "CN", "return_exchange", 3, "2026-11-06 00:00:00", 10000, "2026-11-07 00:00:00"),
-        row("r5", "2026-12-04", "OVERSEAS", "return_exchange", 1, "2026-11-07 00:00:00", None, None),
-        row("r6", "2026-12-04", "OVERSEAS", "return_exchange", 5, "2026-11-08 00:00:00", 10, None),
+        row("r1", "2026-12-01", "OVERSEAS", "return_exchange", 3, "2026-11-02 00:00:00", 100000, "2026-11-08 00:00:00", "2026-11-02 06:00:00"),
+        row("r1", "2026-12-04", "OVERSEAS", "return_exchange", 3, "2026-11-02 00:00:00", 500000, "2026-11-10 00:00:00", "2026-11-02 06:00:00"),
+        row("r2", "2026-12-04", "OVERSEAS", "return_exchange", 2, "2026-11-05 00:00:00", None, None, None),
+        row("r3", "2026-12-04", "OVERSEAS", "reship", 3, "2026-11-06 00:00:00", 10000, "2026-11-07 00:00:00", "2026-11-06 20:00:00"),
+        row("r4", "2026-12-04", "CN", "return_exchange", 3, "2026-11-06 00:00:00", 10000, "2026-11-07 00:00:00", "2026-11-06 04:00:00"),
+        row("r5", "2026-12-04", "OVERSEAS", "return_exchange", 1, "2026-11-07 00:00:00", None, None, None),
+        row("r6", "2026-12-04", "OVERSEAS", "return_exchange", 5, "2026-11-08 00:00:00", 10, None, None),
     ]
 
 

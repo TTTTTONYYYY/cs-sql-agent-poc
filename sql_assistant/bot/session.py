@@ -13,6 +13,10 @@ class Session:
         self.clarify_rounds = 0
         self.last_sql = ""
         self.last_question = ""
+        self.last_trace_id = ""
+        self.last_rule_summary = ""
+        self.last_redline_alerts = []
+        self.awaiting_feedback_trace_id = ""
         self.seen_message_ids = []
 
     def to_dict(self):
@@ -23,6 +27,10 @@ class Session:
             "clarify_rounds": self.clarify_rounds,
             "last_sql": self.last_sql,
             "last_question": self.last_question,
+            "last_trace_id": self.last_trace_id,
+            "last_rule_summary": self.last_rule_summary,
+            "last_redline_alerts": self.last_redline_alerts,
+            "awaiting_feedback_trace_id": self.awaiting_feedback_trace_id,
             "seen_message_ids": self.seen_message_ids[-100:],
         }
 
@@ -34,6 +42,10 @@ class Session:
         session.clarify_rounds = int(data.get("clarify_rounds") or 0)
         session.last_sql = data.get("last_sql") or ""
         session.last_question = data.get("last_question") or ""
+        session.last_trace_id = data.get("last_trace_id") or ""
+        session.last_rule_summary = data.get("last_rule_summary") or ""
+        session.last_redline_alerts = list(data.get("last_redline_alerts") or [])
+        session.awaiting_feedback_trace_id = data.get("awaiting_feedback_trace_id") or ""
         session.seen_message_ids = list(data.get("seen_message_ids") or [])
         return session
 

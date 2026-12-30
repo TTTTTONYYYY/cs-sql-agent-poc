@@ -52,12 +52,15 @@ def ok_payload(sql=OK_SQL, summary="按 dt 统计有效会话的 IM 解决率"):
     )
 
 
-def handler(script, store=None):
+def handler(script, store=None, feedback_store=None, trace_store=None, max_repair_rounds=1):
     return BotHandler(
         bundle=load_bundle(),
         today=AS_OF,
         store=store or SessionStore(),
         complete_fn=script,
+        feedback_store=feedback_store,
+        trace_store=trace_store,
+        max_repair_rounds=max_repair_rounds,
     )
 
 
@@ -197,10 +200,105 @@ class BotHandlerTest(unittest.TestCase):
                 )
             ]
         )
-        outgoing = handler(script).handle_text("c:u", "数一下退货申请")
+        outgoing = handler(script, max_repair_rounds=0).handle_text("c:u", "数一下退货申请")
         self.assertIn("delete_flag = 0", outgoing.text)
         self.assertIn("dwd_return_apply", outgoing.text)
         self.assertIn("SELECT COUNT(*) AS cnt FROM dwd_return_apply", outgoing.text)
+
+    def test_auto_repair_fixes_redline_and_adds_audit_note(self):
+        script = ScriptModel(
+            [
+                ok_payload(
+                    sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply",
+                    summary="退货申请单量",
+                ),
+                ok_payload(
+                    sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply WHERE delete_flag = 0",
+                    summary="退货申请单量",
+                ),
+            ]
+        )
+        outgoing = handler(script, max_repair_rounds=1).handle_text("c:u", "数一下退货申请")
+        self.assertEqual(outgoing.kind, "ok")
+        self.assertEqual(len(script.seen), 2)
+        self.assertIn("自动复检修复", outgoing.text)
+        self.assertIn("delete_flag = 0", outgoing.text)
+
+    def test_auto_repair_exhausts_budget_and_warns(self):
+        script = ScriptModel(
+            [
+                ok_payload(sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply", summary="退货"),
+                ok_payload(sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply", summary="退货"),
+            ]
+        )
+        outgoing = handler(script, max_repair_rounds=1).handle_text("c:u", "数一下退货申请")
+        self.assertEqual(outgoing.kind, "ok")
+        self.assertEqual(len(script.seen), 2)
+        self.assertIn("已自动尝试修正 1 次", outgoing.text)
+        self.assertIn("delete_flag = 0", outgoing.text)
+
+    def test_feedback_buttons_and_correction_capture(self):
+        from sql_assistant.feedback import FeedbackStore
+
+        script = ScriptModel([ok_payload()])
+        fb_store = FeedbackStore()
+        bot = handler(script, feedback_store=fb_store)
+        outgoing = bot.handle_text("oc:ou", "上个月各区域的 IM 解决率是多少？")
+        self.assertEqual(outgoing.kind, "ok")
+        actions = outgoing.card["elements"][-1]["actions"]
+        self.assertEqual([a["text"]["content"] for a in actions], ["👍 准确可用", "👎 有误/待修正"])
+        trace_id = actions[0]["value"]["trace_id"]
+        self.assertTrue(trace_id)
+
+        up_resp = handle_feishu_event(
+            bot,
+            {
+                "type": "card",
+                "chat_id": "oc",
+                "user_id": "ou",
+                "feedback": "up",
+                "trace_id": trace_id,
+                "message_id": "card_msg_1",
+                "sender_type": "user",
+            },
+        )
+        self.assertEqual(up_resp.kind, "feedback")
+        # Duplicate retry with same message_id and rating is skipped
+        dup_resp = handle_feishu_event(
+            bot,
+            {
+                "type": "card",
+                "chat_id": "oc",
+                "user_id": "ou",
+                "feedback": "up",
+                "trace_id": trace_id,
+                "message_id": "card_msg_1",
+                "sender_type": "user",
+            },
+        )
+        self.assertTrue(dup_resp.skip)
+
+        down_resp = handle_feishu_event(
+            bot,
+            {
+                "type": "card",
+                "chat_id": "oc",
+                "user_id": "ou",
+                "feedback": "down",
+                "trace_id": trace_id,
+                "message_id": "card_msg_1",
+                "sender_type": "user",
+            },
+        )
+        self.assertEqual(down_resp.kind, "feedback")
+        self.assertIn("修正：", down_resp.text)
+
+        corr_resp = bot.handle_text("oc:ou", "修正：应该按渠道拆开\n```sql\nSELECT region, channel_code FROM dwd_im_session\n```")
+        self.assertEqual(corr_resp.kind, "feedback")
+        self.assertEqual(len(script.seen), 1)
+        stats = fb_store.stats()
+        self.assertEqual(stats["down"], 1)
+        self.assertEqual(stats["corrected_count"], 1)
 
     def test_duplicate_and_bot_messages_are_skipped(self):
         script = ScriptModel([ok_payload()])

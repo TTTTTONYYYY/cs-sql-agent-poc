@@ -1,0 +1,96 @@
+joins:
+  - id: return_apply_to_order
+    left_table: dwd_return_apply
+    right_table: dwd_return_order
+    join_key: apply_id
+    relation: "1:N"
+    business_meaning: 一张退货申请单因重开或拆单可能对应多条退货订单/退款快照，关联用于获取实际退款金额与退款状态。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_return_order！
+      必须先对 dwd_return_order 使用 CTE 按 apply_id 分组去重：
+      ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) = 1
+      然后再 LEFT JOIN 到 dwd_return_apply。
+
+  - id: rma_base_to_first_task
+    left_table: dwd_rma_base
+    right_table: dwd_rma_task
+    join_key: rma_id
+    relation: "1:N"
+    business_meaning: 一张 RMA 服务单包含多个串联任务，关联首个任务用于计算首响时间及扣除首个发货任务后的净处理时长。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_rma_task！
+      必须先对 dwd_rma_task 使用 CTE 按 rma_id 分组：
+      ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) = 1
+      仅取首个任务后再 LEFT JOIN 到 dwd_rma_base。
+
+  - id: ticket_base_to_reply
+    left_table: dwd_ticket_base
+    right_table: dwd_ticket_reply
+    join_key: ticket_id
+    relation: "1:N"
+    business_meaning: 一张智能工单包含多轮 AI 与人工客服回复记录，关联用于统计公开回复占比或首响时长。
+    sql_rule: |
+      严禁直接裸 JOIN 明细后对主表字段重复计数！
+      必须先在 CTE 中对 dwd_ticket_reply 过滤 is_private = 0（排除内部备注），
+      按 ticket_id 预聚合（如统计 AI 回复数、人工回复数或 MIN(reply_time)），再 LEFT JOIN dwd_ticket_base。
+
+  - id: reminder_to_first_public_reply
+    left_table: dwd_reminder_record
+    right_table: dwd_ticket_reply
+    join_key: ticket_id
+    relation: "1:N"
+    business_meaning: 为每次催单事件匹配催单发生之后客服或 AI 的首次对外公开回复，计算催单响应时长。
+    sql_rule: |
+      严禁直接按 ticket_id 裸 JOIN！
+      必须在关联条件中限定 r.is_private = 0 AND r.sender_role IN ('ai_agent', 'human_agent') AND r.reply_time >= rem.reminder_time，
+      并使用 ROW_NUMBER() OVER (PARTITION BY rem.reminder_id ORDER BY r.reply_time ASC) = 1 取催单后最早一条公开回复。
+
+  - id: repair_order_to_part_usage
+    left_table: dwd_repair_center_order
+    right_table: dwd_repair_part_usage
+    join_key: repair_id
+    relation: "1:N"
+    business_meaning: 一张维修中心工单可能领用多种零配件（1:N），关联用于计算单均备件成本并防止维修单数或时长被多行备件放大。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_repair_part_usage！
+      必须先在 CTE 中对 dwd_repair_part_usage 按 repair_id 预聚合（GROUP BY repair_id，计算 SUM(part_qty * unit_cost_usd) AS part_cost_usd），
+      然后再 LEFT JOIN 到 dwd_repair_center_order；无领料单的维修单备件成本记 0（COALESCE(part_cost_usd, 0)）。
+
+  - id: sales_order_to_item
+    left_table: dwd_sales_order
+    right_table: dwd_order_item
+    join_key: order_id
+    relation: "1:N"
+    business_meaning: 一张销售订单包含多条 SKU 商品明细行（1:N），关联用于同时统计订单主表实付额与明细汇总额，防止主表订单数和实付额翻倍。
+    sql_rule: |
+      严禁直接裸 JOIN 后对主表订单数或 pay_amount_usd 求和！
+      必须先在 CTE 中对 dwd_order_item 按 order_id 预聚合（GROUP BY order_id，计算 SUM(item_amount_usd) AS items_amount_usd），
+      然后再 LEFT JOIN 到 dwd_sales_order。
+
+  - id: waybill_to_node
+    left_table: dwd_waybill_track
+    right_table: dwd_waybill_node
+    join_key: waybill_id
+    relation: "1:N"
+    business_meaning: 一条运单包含多个轨迹节点（1:N），关联用于获取最新路由节点，不可直接裸 JOIN 统计运单时效。
+    sql_rule: |
+      严禁直接裸 JOIN dwd_waybill_node！
+      若只需统计运单整体签收时效，仅查询 dwd_waybill_track 即可；如需最新轨迹节点，必须先按 waybill_id 用 ROW_NUMBER() OVER (PARTITION BY waybill_id ORDER BY node_time DESC) = 1 去重后再 LEFT JOIN。
+
+  - id: warranty_claim_to_activation
+    left_table: dwd_warranty_claim
+    right_table: dwd_device_activation
+    join_key: sn_code
+    relation: "N:1"
+    business_meaning: 通过设备序列号 sn_code 关联设备激活档案，获取产品 SKU 信息用于按产线统计质保理赔。
+    sql_rule: |
+      dwd_device_activation 是 T-1 全量快照表，关联前必须先限定 dt = (SELECT MAX(dt) FROM dwd_device_activation)，避免跨分区重复关联。
+
+  - id: qa_to_agent_profile
+    left_table: dwd_qa_inspection
+    right_table: dim_agent_profile
+    join_key: agent_id
+    relation: "N:1"
+    business_meaning: 通过 agent_id 关联客服坐席维表，区分人工坐席与 AI 机器人（is_ai_bot = 0）并获取所属业务区域 region。
+    sql_rule: |
+      按 agent_id 关联 dim_agent_profile，统计人工坐席质检指标时必须限定 is_ai_bot = 0。

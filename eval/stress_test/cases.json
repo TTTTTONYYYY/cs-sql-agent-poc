@@ -1,0 +1,67 @@
+{
+  "as_of": "2026-12-06",
+  "note": "36 表真实复杂业务压测题集，不修改主仓库测试集。",
+  "sql_cases": [
+    {
+      "id": "H01",
+      "question": "统计 2026 年 11 月各区域维修中心已完成保内维修单的单均备件成本（美元）和平均维修耗时（小时）",
+      "expected_tables": ["dwd_repair_center_order", "dwd_repair_part_usage"],
+      "tags": ["snapshot", "one_to_n", "duration"]
+    },
+    {
+      "id": "H02",
+      "question": "统计 2026 年 11 月各区域已支付或已发货非测试销售订单的订单数、实付总额（美元）和明细商品总额（美元）",
+      "expected_tables": ["dwd_sales_order", "dwd_order_item"],
+      "tags": ["one_to_n", "anti_distractor"]
+    },
+    {
+      "id": "H03",
+      "question": "统计 2026 年 11 月海外打印机（PRINTER）产品线的质保理赔通过率和已通过理赔总赔付金额（美元）",
+      "expected_tables": ["dwd_warranty_claim", "dwd_device_activation", "dim_product_sku"],
+      "tags": ["three_table_join", "snapshot"]
+    },
+    {
+      "id": "H04",
+      "question": "统计 2026 年 11 月各承运商无异常已签收运单的平均物流耗时（小时）",
+      "expected_tables": ["dwd_waybill_track"],
+      "tags": ["duration", "anti_distractor"]
+    },
+    {
+      "id": "H05",
+      "question": "统计 2026 年 11 月各区域人工坐席的质检平均分和致命错误率",
+      "expected_tables": ["dwd_qa_inspection", "dim_agent_profile"],
+      "tags": ["dim_join", "mandatory_filter"]
+    },
+    {
+      "id": "H06",
+      "question": "统计 2026 年 11 月各区域客服团队（排除培训班次）的班次平均有效在线时长（小时）和休息时间占比",
+      "expected_tables": ["dwd_agent_shift"],
+      "tags": ["weighted_ratio", "mandatory_filter"]
+    },
+    {
+      "id": "H07",
+      "question": "按区域出一张 2026 年 11 月售后综合运营大盘表：包含智能 IM 解决率、退货审核通过率、保内已完成维修平均维修耗时（小时）和人工坐席质检平均分",
+      "expected_tables": ["dwd_im_session", "dwd_return_apply", "dwd_repair_center_order", "dwd_qa_inspection", "dim_agent_profile"],
+      "tags": ["cross_domain_4", "multi_cte"]
+    },
+    {
+      "id": "H08",
+      "question": "统计 2026 年 11 月财务退款总账中各区域的退货退款总额（RETURN）和补偿退款总额（GOODWILL）",
+      "expected_tables": ["dwd_refund_ledger"],
+      "tags": ["anti_distractor", "conditional_sum"]
+    }
+  ],
+  "clarify_cases": [
+    {
+      "id": "H09",
+      "question": "上个月的退款总金额是多少？",
+      "auto_reply": "退货总退款金额（按退货订单表 dwd_return_order 口径），按区域汇总"
+    }
+  ],
+  "unsupported_cases": [
+    {
+      "id": "H10",
+      "question": "按广告投放渠道（Google Ads / Meta）统计 2026 年 11 月的获客成本 CAC 和 ROI"
+    }
+  ]
+}

@@ -71,6 +71,16 @@ def save_sql_draft(question, result, output_path=None, drafts_dir=None):
         lines.append("-- 人工复核清单:")
         for idx, item in enumerate(result["review_checklist"], 1):
             lines.append(f"--   {idx}. {item}")
+    if result.get("repair_rounds"):
+        initial_alerts = result.get("initial_redline_alerts") or []
+        if not result.get("redline_alerts"):
+            lines.append(
+                f"-- 自动复检修复: 首次草稿触发 {len(initial_alerts)} 项红线，已自动返工 {result['repair_rounds']} 次并通过复检"
+            )
+        else:
+            lines.append(
+                f"-- 自动复检修复: 已自动返工 {result['repair_rounds']} 次，仍有红线待人工复核"
+            )
     if result.get("redline_alerts"):
         lines.append("-- 红线风险提示（执行前请务必人工排查）:")
         for alert in result["redline_alerts"]:
@@ -148,8 +158,22 @@ def finalize_ok_outcome(parsed, bundle, question=""):
     }
 
 
-def generate_sql(question, today=None, clarify_fn=input, bundle=None, complete_fn=None):
-    """Generate review-ready SQL. LangGraph owns clarify / refuse / redline branches."""
+def generate_sql(
+    question,
+    today=None,
+    clarify_fn=input,
+    bundle=None,
+    complete_fn=None,
+    *,
+    engine="workflow",
+    agent_complete_fn=None,
+    max_repair_rounds=None,
+    max_tool_rounds=6,
+    force_route=False,
+    max_tables=6,
+    trace_store=None,
+):
+    """Generate review-ready SQL. LangGraph owns clarify / refuse / redline / repair branches."""
     from .graph import invoke_sql_graph
 
     current_bundle = bundle or load_bundle()
@@ -158,8 +182,15 @@ def generate_sql(question, today=None, clarify_fn=input, bundle=None, complete_f
         {"mode": "cli", "incoming_text": question},
         bundle=current_bundle,
         today=ref_date,
+        engine=engine,
         complete_fn=complete_fn,
+        agent_complete_fn=agent_complete_fn,
         clarify_fn=clarify_fn,
+        max_repair_rounds=max_repair_rounds,
+        max_tool_rounds=max_tool_rounds,
+        force_route=force_route,
+        max_tables=max_tables,
+        trace_store=trace_store,
     )
     terminal = final.get("terminal")
     if terminal == "unsupported":
@@ -169,7 +200,14 @@ def generate_sql(question, today=None, clarify_fn=input, bundle=None, complete_f
     if terminal != "ok":
         raise RuntimeError("生成流程未完成")
     outcome = dict(final.get("outcome") or {})
+    outcome["engine"] = final.get("engine") or engine
     outcome["clarification_rounds"] = int(final.get("clarify_rounds") or 0)
+    outcome["llm_calls"] = int(final.get("llm_calls") or 0)
+    outcome["latency_ms"] = int(final.get("latency_ms") or 0)
+    outcome["total_tokens"] = int(final.get("total_tokens") or 0)
+    outcome["tool_rounds"] = int(final.get("tool_rounds") or 0)
+    outcome["tool_calls_count"] = int(final.get("tool_calls_count") or 0)
+    outcome["tool_trace"] = list(final.get("tool_trace") or [])
     return outcome
 
 

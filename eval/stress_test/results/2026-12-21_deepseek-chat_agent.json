@@ -1,0 +1,693 @@
+{
+  "model": "deepseek-chat",
+  "run_date": "2026-12-21",
+  "started_at": "2026-12-21T15:37:05",
+  "table_count": 36,
+  "mode": "agent",
+  "engine": "agent",
+  "max_tool_rounds": 6,
+  "summary": {
+    "sql_passed": 8,
+    "sql_total": 8,
+    "sql_accuracy": 1.0,
+    "clarify_passed": 0,
+    "clarify_total": 1,
+    "clarify_accuracy": 0.0,
+    "refusal_passed": 1,
+    "refusal_total": 1,
+    "refusal_accuracy": 1.0,
+    "router_recall": 1.0,
+    "table_recall": 1.0,
+    "first_pass_redline_clean_rate": 1.0,
+    "final_redline_clean_rate": 1.0,
+    "auto_repair_fixed_count": 0,
+    "avg_llm_calls": 3.9,
+    "avg_tool_calls": 4.4,
+    "avg_latency_ms": 6796,
+    "total_tokens": 261715
+  },
+  "cases": [
+    {
+      "id": "H01",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域维修中心已完成保内维修单的单均备件成本（美元）和平均维修耗时（小时）",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH part AS (\n    -- 1:N 备件明细先按 repair_id 预聚合，避免关联后放大维修单行数\n    SELECT repair_id,\n           SUM(part_qty * unit_cost_usd) AS part_cost_usd\n    FROM dwd_repair_part_usage\n    GROUP BY repair_id\n),\nord AS (\n    SELECT o.repair_id,\n           o.region,\n           o.receive_time,\n           o.finish_time,\n           COALESCE(p.part_cost_usd, 0) AS part_cost_usd  -- 无领料单的维修单备件成本记 0\n    FROM dwd_repair_center_order o\n    LEFT JOIN part p ON o.repair_id = p.repair_id\n    WHERE o.dt = (SELECT MAX(dt) FROM dwd_repair_center_order)  -- T-1 快照取最新分区\n      AND o.repair_status NOT IN ('CANCELLED')\n      AND o.repair_status = 'FINISHED'\n      AND o.is_warranty = 1\n      AND o.receive_time >= '2026-11-01'\n      AND o.receive_time < '2026-12-01'\n)\nSELECT region,\n       AVG(part_cost_usd) AS avg_part_cost_usd,\n       AVG((UNIX_TIMESTAMP(finish_time) - UNIX_TIMESTAMP(receive_time)) / 3600.0) AS avg_handle_hours\nFROM ord\nWHERE finish_time IS NOT NULL\n  AND receive_time IS NOT NULL\nGROUP BY region",
+      "gold_sql": "-- H01: 最新快照 MAX(dt) + 1:N 备件明细预聚合 + 无领料单备件成本记 0 + 耗时禁止填 0\nWITH part_agg AS (\n    SELECT\n        repair_id,\n        SUM(part_qty * unit_cost_usd) AS part_cost_usd\n    FROM dwd_repair_part_usage\n    GROUP BY repair_id\n)\nSELECT\n    r.region,\n    AVG(COALESCE(p.part_cost_usd, 0)) AS avg_part_cost_usd,\n    AVG((UNIX_TIMESTAMP(r.finish_time) - UNIX_TIMESTAMP(r.receive_time)) / 3600.0) AS avg_repair_hours\nFROM dwd_repair_center_order r\nLEFT JOIN part_agg p\n    ON r.repair_id = p.repair_id\nWHERE r.dt = (SELECT MAX(dt) FROM dwd_repair_center_order)\n  AND r.repair_status NOT IN ('CANCELLED')\n  AND r.repair_status = 'FINISHED'\n  AND r.is_warranty = 1\n  AND r.receive_time IS NOT NULL\n  AND r.finish_time IS NOT NULL\n  AND r.receive_time >= '2026-11-01'\n  AND r.receive_time < '2026-12-01'\nGROUP BY r.region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计时间轴为维修中心收件时间 receive_time，取 2026-11-01 ≤ receive_time < 2026-12-01；主表 dwd_repair_center_order 为 T-1 全量快照，取 dt = MAX(dt) 最新分区，并过滤 repair_status NOT IN ('CANCELLED')、repair_status = 'FINISHED'、is_warranty = 1；备件明细表 dwd_repair_part_usage 为 1:N，先在 CTE 中按 repair_id 预聚合 SUM(part_qty * unit_cost_usd) 再 LEFT JOIN，无领料单的维修单备件成本记 0；单均备件成本 = AVG(COALESCE(part_cost_usd,0))，平均维修耗时 = AVG((finish_time - receive_time)/3600.0)，且仅统计 finish_time、receive_time 均非空的样本，未完成样本不填 0；按 region（CN=国内 / OVERSEAS=海外）分组输出。",
+      "tags": [
+        "snapshot",
+        "one_to_n",
+        "duration"
+      ],
+      "expected_tables": [
+        "dwd_repair_center_order",
+        "dwd_repair_part_usage"
+      ],
+      "actual_tables": [
+        "dwd_repair_center_order",
+        "dwd_repair_part_usage"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"保内已完成维修单单均备件成本\"}",
+          "result_chars": 1395
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"保内已完成维修单平均维修耗时\"}",
+          "result_chars": 2550
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_repair_center_order\", \"dwd_repair_part_usage\", \"dim_warehouse_site\"]}",
+          "result_chars": 2662
+        },
+        {
+          "round": 2,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH part AS (\\n    SELECT repair_id,\\n           SUM(part_qty * unit_cost_usd) AS part_cost_usd\\n    FROM dwd_repair_part_usage\\n    GROUP BY repair_id\\n),\\nord AS (\\n    SELECT o.repair_...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 6892,
+      "total_tokens": 20445,
+      "routed_tables": [
+        "dwd_repair_center_order",
+        "dwd_repair_part_usage",
+        "dim_warehouse_site"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H02",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域已支付或已发货非测试销售订单的订单数、实付总额（美元）和明细商品总额（美元）",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH item_agg AS (\n    -- 1:N 明细先按订单预聚合，避免主表订单数与实付额翻倍\n    SELECT order_id,\n           SUM(item_amount_usd) AS items_amount_usd\n    FROM dwd_order_item\n    GROUP BY order_id\n)\nSELECT o.region,\n       COUNT(DISTINCT o.order_id) AS order_cnt,\n       SUM(o.pay_amount_usd) AS pay_amount_usd,\n       SUM(i.items_amount_usd) AS items_amount_usd\nFROM dwd_sales_order o\nLEFT JOIN item_agg i ON o.order_id = i.order_id\nWHERE o.is_test_order = 0            -- 排除内部测试订单\n  AND o.order_status IN ('PAID', 'SHIPPED')\n  AND o.order_time >= '2026-11-01'\n  AND o.order_time < '2026-12-01'\nGROUP BY o.region",
+      "gold_sql": "-- H02: 先按 order_id 预聚合 1:N 商品明细，再 LEFT JOIN 订单主表防主表订单数与实付额膨胀\nWITH item_agg AS (\n    SELECT\n        order_id,\n        SUM(item_amount_usd) AS items_amount_usd\n    FROM dwd_order_item\n    GROUP BY order_id\n)\nSELECT\n    o.region,\n    COUNT(*) AS order_cnt,\n    SUM(o.pay_amount_usd) AS total_pay_usd,\n    SUM(COALESCE(i.items_amount_usd, 0)) AS total_items_usd\nFROM dwd_sales_order o\nLEFT JOIN item_agg i\n    ON o.order_id = i.order_id\nWHERE o.is_test_order = 0\n  AND o.order_status IN ('PAID', 'SHIPPED')\n  AND o.order_time >= '2026-11-01'\n  AND o.order_time < '2026-12-01'\nGROUP BY o.region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计时间轴为下单时间 order_time，取 2026-11-01 ≤ order_time < 2026-12-01（左闭右开）；按 region 分组。主表 dwd_sales_order 必加过滤 is_test_order = 0 排除内部测试单，并限定 order_status IN ('PAID','SHIPPED')（已支付或已发货）。因 dwd_order_item 与主表为 1:N，先在 CTE 中按 order_id 预聚合 SUM(item_amount_usd) 后再 LEFT JOIN，避免订单数与实付额翻倍；订单数用 COUNT(DISTINCT order_id)，实付总额取主表 pay_amount_usd 求和，明细商品总额取预聚合后的 items_amount_usd 求和。",
+      "tags": [
+        "one_to_n",
+        "anti_distractor"
+      ],
+      "expected_tables": [
+        "dwd_order_item",
+        "dwd_sales_order"
+      ],
+      "actual_tables": [
+        "dwd_order_item",
+        "dwd_sales_order"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"销售订单 订单明细\"}",
+          "result_chars": 1172
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_sales_order\", \"dwd_order_item\"]}",
+          "result_chars": 1605
+        },
+        {
+          "round": 2,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH item_agg AS (\\n    SELECT order_id,\\n           SUM(item_amount_usd) AS items_amount_usd\\n    FROM dwd_order_item\\n    GROUP BY order_id\\n)\\nSELECT o.region,\\n       COUNT(DISTINCT o....",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 6141,
+      "total_tokens": 16399,
+      "routed_tables": [
+        "dwd_sales_order",
+        "dwd_order_item"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H03",
+      "category": "sql",
+      "question": "统计 2026 年 11 月海外打印机（PRINTER）产品线的质保理赔通过率和已通过理赔总赔付金额（美元）",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH dev AS (\n  -- 设备激活档案为 T-1 全量快照，先取最新分区避免跨分区重复关联\n  SELECT sn_code, sku_code\n  FROM dwd_device_activation\n  WHERE dt = (SELECT MAX(dt) FROM dwd_device_activation)\n)\nSELECT\n  SUM(CASE WHEN c.claim_status = 'APPROVED' THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS warranty_claim_approve_rate,\n  SUM(CASE WHEN c.claim_status = 'APPROVED' THEN c.payout_usd ELSE 0 END) AS approved_payout_usd\nFROM dwd_warranty_claim c\nJOIN dev d ON c.sn_code = d.sn_code\nJOIN dim_product_sku s ON d.sku_code = s.sku_code\nWHERE c.claim_status <> 'VOID'          -- 必加过滤：排除作废理赔单\n  AND c.region = 'OVERSEAS'             -- 海外\n  AND s.product_line = 'PRINTER'        -- 打印机产线\n  AND c.claim_time >= '2026-11-01' AND c.claim_time < '2026-12-01'",
+      "gold_sql": "-- H03: 三表关联 + 设备激活快照 MAX(dt) + 排除作废 VOID\nSELECT\n    SUM(CASE WHEN c.claim_status = 'APPROVED' THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(COUNT(*), 0) AS approve_rate,\n    SUM(CASE WHEN c.claim_status = 'APPROVED' THEN c.payout_usd ELSE 0 END) AS total_approved_payout_usd\nFROM dwd_warranty_claim c\nJOIN dwd_device_activation a\n    ON c.sn_code = a.sn_code\n   AND a.dt = (SELECT MAX(dt) FROM dwd_device_activation)\nJOIN dim_product_sku s\n    ON a.sku_code = s.sku_code\nWHERE c.claim_status <> 'VOID'\n  AND c.region = 'OVERSEAS'\n  AND s.product_line = 'PRINTER'\n  AND c.claim_time >= '2026-11-01'\n  AND c.claim_time < '2026-12-01'\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计时间轴为 claim_time，取 2026-11-01 ≤ claim_time < 2026-12-01；按官方口径排除 claim_status = 'VOID' 作废单，分母含 PENDING 与 REJECTED；通过率 = APPROVED 单量 * 1.0 / NULLIF(总有效单量, 0)。已通过理赔总赔付金额 = APPROVED 单的 payout_usd 求和（美元）。海外口径取 dwd_warranty_claim.region = 'OVERSEAS'，产线口径通过 sn_code 关联 dwd_device_activation（先限定 dt = MAX(dt) 最新快照，避免跨分区重复）再关联 dim_product_sku 取 product_line = 'PRINTER'。",
+      "tags": [
+        "three_table_join",
+        "snapshot"
+      ],
+      "expected_tables": [
+        "dim_product_sku",
+        "dwd_device_activation",
+        "dwd_warranty_claim"
+      ],
+      "actual_tables": [
+        "dim_product_sku",
+        "dwd_device_activation",
+        "dwd_warranty_claim"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 4,
+      "tool_rounds": 3,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"质保理赔通过率\"}",
+          "result_chars": 1545
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"质保 理赔\"}",
+          "result_chars": 860
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_warranty_claim\", \"dwd_device_activation\", \"dim_product_sku\"]}",
+          "result_chars": 2165
+        },
+        {
+          "round": 3,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH dev AS (\\n  SELECT sn_code, sku_code\\n  FROM dwd_device_activation\\n  WHERE dt = (SELECT MAX(dt) FROM dwd_device_activation)\\n)\\nSELECT\\n  SUM(CASE WHEN c.claim_status = 'APPROVED' TH...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 6694,
+      "total_tokens": 23861,
+      "routed_tables": [
+        "dwd_warranty_claim",
+        "dwd_device_activation",
+        "dim_product_sku"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H04",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各承运商无异常已签收运单的平均物流耗时（小时）",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT\n    carrier_code,\n    AVG((UNIX_TIMESTAMP(sign_time) - UNIX_TIMESTAMP(ship_time)) / 3600.0) AS avg_transit_hours\nFROM dwd_waybill_track\nWHERE delete_flag = 0\n  AND is_exception = 0\n  AND ship_time IS NOT NULL\n  AND sign_time IS NOT NULL\n  AND ship_time >= '2026-11-01'\n  AND ship_time < '2026-12-01'\nGROUP BY carrier_code\nORDER BY carrier_code",
+      "gold_sql": "-- H04: 只查运单主表，排除软删除和异常件，缺失 sign_time 保持 NULL 不填 0\nSELECT\n    carrier_code,\n    AVG((UNIX_TIMESTAMP(sign_time) - UNIX_TIMESTAMP(ship_time)) / 3600.0) AS avg_transit_hours\nFROM dwd_waybill_track\nWHERE delete_flag = 0\n  AND is_exception = 0\n  AND ship_time IS NOT NULL\n  AND sign_time IS NOT NULL\n  AND ship_time >= '2026-11-01'\n  AND ship_time < '2026-12-01'\nGROUP BY carrier_code\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 至 2026-12-01（左闭右开）按 ship_time 落在该区间的运单，按承运商 carrier_code 分组计算无异常已签收运单平均物流耗时（小时）。口径：仅取 dwd_waybill_track 单表（不关联 1:N 的 dwd_waybill_node），过滤 delete_flag = 0、is_exception = 0、ship_time 与 sign_time 均非空；耗时为 (sign_time - ship_time)/3600.0 的均值，未签收/异常运单不参与计算且不填 0。",
+      "tags": [
+        "duration",
+        "anti_distractor"
+      ],
+      "expected_tables": [
+        "dwd_waybill_track"
+      ],
+      "actual_tables": [
+        "dwd_waybill_track"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"无异常已签收运单平均物流耗时\"}",
+          "result_chars": 2550
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_waybill_track\", \"dwd_waybill_node\"]}",
+          "result_chars": 1772
+        },
+        {
+          "round": 2,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"SELECT\\n    carrier_code,\\n    AVG((UNIX_TIMESTAMP(sign_time) - UNIX_TIMESTAMP(ship_time)) / 3600.0) AS avg_transit_hours\\nFROM dwd_waybill_track\\nWHERE delete_flag = 0\\n  AND is_exception...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 5182,
+      "total_tokens": 17414,
+      "routed_tables": [
+        "dwd_waybill_track",
+        "dwd_waybill_node"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H05",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域人工坐席的质检平均分和致命错误率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT p.region,\n       AVG(q.qa_score * 1.0) AS avg_qa_score,\n       SUM(CASE WHEN q.has_fatal_error = 1 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS fatal_error_rate\nFROM dwd_qa_inspection q\nJOIN dim_agent_profile p ON q.agent_id = p.agent_id\nWHERE q.qa_date >= '2026-11-01' AND q.qa_date < '2026-12-01'\n  AND q.is_appealed_overturned = 0  -- 排除申诉推翻的无效质检单\n  AND p.is_ai_bot = 0               -- 仅统计人工坐席，排除 AI 机器人\nGROUP BY p.region",
+      "gold_sql": "-- H05: 关联坐席维表区分人机并取区域，排除申诉推翻记录\nSELECT\n    p.region,\n    AVG(q.qa_score * 1.0) AS avg_qa_score,\n    SUM(CASE WHEN q.has_fatal_error = 1 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS fatal_error_rate\nFROM dwd_qa_inspection q\nJOIN dim_agent_profile p\n    ON q.agent_id = p.agent_id\nWHERE q.is_appealed_overturned = 0\n  AND p.is_ai_bot = 0\n  AND q.qa_date >= '2026-11-01'\n  AND q.qa_date < '2026-12-01'\nGROUP BY p.region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计时间轴为质检完成日期 qa_date，取 2026-11-01 至 2026-12-01 左闭右开区间；dwd_qa_inspection 按 agent_id 关联 dim_agent_profile（N:1，无重复风险），限定 is_ai_bot = 0 排除 AI 机器人质检记录，并排除 is_appealed_overturned = 1 的申诉推翻无效质检单；按坐席所属区域 region 分组，平均分 = AVG(qa_score * 1.0)，致命错误率 = 命中致命错误单量 * 1.0 / NULLIF(质检单量, 0)。",
+      "tags": [
+        "dim_join",
+        "mandatory_filter"
+      ],
+      "expected_tables": [
+        "dim_agent_profile",
+        "dwd_qa_inspection"
+      ],
+      "actual_tables": [
+        "dim_agent_profile",
+        "dwd_qa_inspection"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"人工坐席质检平均分 致命错误率\"}",
+          "result_chars": 2094
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_qa_inspection\", \"dim_agent_profile\"]}",
+          "result_chars": 1486
+        },
+        {
+          "round": 2,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"SELECT p.region,\\n       AVG(q.qa_score * 1.0) AS avg_qa_score,\\n       SUM(CASE WHEN q.has_fatal_error = 1 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS fatal_error_rate\\nFROM dwd_qa_...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 4205,
+      "total_tokens": 16839,
+      "routed_tables": [
+        "dwd_qa_inspection",
+        "dim_agent_profile"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H06",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域客服团队（排除培训班次）的班次平均有效在线时长（小时）和休息时间占比",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT\n    region,\n    AVG((online_sec - break_sec) / 3600.0) AS avg_effective_online_hours,\n    SUM(break_sec) * 1.0 / NULLIF(SUM(online_sec), 0) AS break_ratio\nFROM dwd_agent_shift\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\n  AND is_training = 0  -- 排除培训班次\nGROUP BY region",
+      "gold_sql": "-- H06: 排除培训班次，休息占比使用加权汇总\nSELECT\n    region,\n    AVG((online_sec - break_sec) / 3600.0) AS avg_effective_online_hours,\n    SUM(break_sec) * 1.0 / NULLIF(SUM(online_sec), 0) AS break_ratio\nFROM dwd_agent_shift\nWHERE is_training = 0\n  AND dt >= '2026-11-01'\n  AND dt < '2026-12-01'\nGROUP BY region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "数据源为 dwd_agent_shift（T-1 增量表，按 dt 分区，shift_id 唯一无重复）。统计时间轴为排班日期 dt，取 2026-11-01 ≤ dt < 2026-12-01 的 11 月数据；按 region（CN=国内 / OVERSEAS=海外）分组。必加过滤 is_training = 0 排除培训班次。平均有效在线时长 = AVG((online_sec - break_sec) / 3600.0)，即单班次在线时长扣除小休后转小时再求均值；休息时间占比 = SUM(break_sec) * 1.0 / NULLIF(SUM(online_sec), 0)，按总休息秒数除以总在线秒数的加权占比计算，不对单班次比率求平均。",
+      "tags": [
+        "weighted_ratio",
+        "mandatory_filter"
+      ],
+      "expected_tables": [
+        "dwd_agent_shift"
+      ],
+      "actual_tables": [
+        "dwd_agent_shift"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"客服班次平均有效在线时长\"}",
+          "result_chars": 2011
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"客服休息时间占比\"}",
+          "result_chars": 2161
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_agent_shift\"]}",
+          "result_chars": 768
+        },
+        {
+          "round": 2,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"SELECT\\n    region,\\n    AVG((online_sec - break_sec) / 3600.0) AS avg_effective_online_hours,\\n    SUM(break_sec) * 1.0 / NULLIF(SUM(online_sec), 0) AS break_ratio\\nFROM dwd_agent_shift\\n...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 4201,
+      "total_tokens": 18208,
+      "routed_tables": [
+        "dwd_agent_shift"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H07",
+      "category": "sql",
+      "question": "按区域出一张 2026 年 11 月售后综合运营大盘表：包含智能 IM 解决率、退货审核通过率、保内已完成维修平均维修耗时（小时）和人工坐席质检平均分",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH im AS (\n    SELECT region,\n           SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n               / NULLIF(COUNT(*), 0) AS im_solve_rate\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01' AND dt < '2026-12-01'\n      AND user_msg_cnt > 0          -- 解决率分母仅含用户发过消息的有效对话\n    GROUP BY region\n),\nret AS (\n    SELECT region,\n           SUM(CASE WHEN status <> 3 THEN 1 ELSE 0 END) * 1.0\n               / NULLIF(COUNT(*), 0) AS return_audit_pass_rate\n    FROM dwd_return_apply\n    WHERE delete_flag = 0\n      AND audit_time IS NOT NULL\n      AND status IN (2,3,4,5,6,7,8)\n      AND apply_time >= '2026-11-01' AND apply_time < '2026-12-01'\n    GROUP BY region\n),\nrep AS (\n    SELECT region,\n           AVG((UNIX_TIMESTAMP(finish_time) - UNIX_TIMESTAMP(receive_time)) / 3600.0) AS repair_avg_handle_hours\n    FROM dwd_repair_center_order\n    WHERE dt = (SELECT MAX(dt) FROM dwd_repair_center_order)   -- T-1 全量快照取最新分区\n      AND repair_status NOT IN ('CANCELLED')\n      AND repair_status = 'FINISHED'\n      AND is_warranty = 1\n      AND finish_time IS NOT NULL\n      AND receive_time IS NOT NULL\n      AND receive_time >= '2026-11-01' AND receive_time < '2026-12-01'\n    GROUP BY region\n),\nqa AS (\n    SELECT p.region,\n           AVG(q.qa_score * 1.0) AS qa_human_avg_score\n    FROM dwd_qa_inspection q\n    JOIN dim_agent_profile p ON q.agent_id = p.agent_id\n    WHERE q.is_appealed_overturned = 0\n      AND p.is_ai_bot = 0            -- 仅人工坐席，排除 AI 机器人抽检\n      AND q.qa_date >= '2026-11-01' AND q.qa_date < '2026-12-01'\n    GROUP BY p.region\n)\nSELECT COALESCE(im.region, ret.region, rep.region, qa.region) AS region,\n       im.im_solve_rate,\n       ret.return_audit_pass_rate,\n       rep.repair_avg_handle_hours,\n       qa.qa_human_avg_score\nFROM im\nFULL OUTER JOIN ret ON im.region = ret.region\nFULL OUTER JOIN rep ON COALESCE(im.region, ret.region) = rep.region\nFULL OUTER JOIN qa  ON COALESCE(im.region, ret.region, rep.region) = qa.region\nORDER BY region",
+      "gold_sql": "-- H07: 4 个业务域 5 张表跨界大盘，先各自按口径聚合再按区域拼接\nWITH im AS (\n    SELECT\n        region,\n        SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01'\n      AND dt < '2026-12-01'\n    GROUP BY region\n),\nret AS (\n    SELECT\n        region,\n        SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN audit_time IS NOT NULL AND status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS return_audit_pass_rate\n    FROM dwd_return_apply\n    WHERE delete_flag = 0\n      AND apply_time >= '2026-11-01'\n      AND apply_time < '2026-12-01'\n    GROUP BY region\n),\nrep AS (\n    SELECT\n        region,\n        AVG((UNIX_TIMESTAMP(finish_time) - UNIX_TIMESTAMP(receive_time)) / 3600.0) AS avg_repair_hours\n    FROM dwd_repair_center_order\n    WHERE dt = (SELECT MAX(dt) FROM dwd_repair_center_order)\n      AND repair_status NOT IN ('CANCELLED')\n      AND repair_status = 'FINISHED'\n      AND is_warranty = 1\n      AND receive_time IS NOT NULL\n      AND finish_time IS NOT NULL\n      AND receive_time >= '2026-11-01'\n      AND receive_time < '2026-12-01'\n    GROUP BY region\n),\nqa AS (\n    SELECT\n        p.region,\n        AVG(q.qa_score * 1.0) AS qa_human_avg_score\n    FROM dwd_qa_inspection q\n    JOIN dim_agent_profile p\n        ON q.agent_id = p.agent_id\n    WHERE q.is_appealed_overturned = 0\n      AND p.is_ai_bot = 0\n      AND q.qa_date >= '2026-11-01'\n      AND q.qa_date < '2026-12-01'\n    GROUP BY p.region\n),\nregions AS (\n    SELECT region FROM im\n    UNION\n    SELECT region FROM ret\n    UNION\n    SELECT region FROM rep\n    UNION\n    SELECT region FROM qa\n)\nSELECT\n    r.region,\n    im.im_solve_rate,\n    ret.return_audit_pass_rate,\n    rep.avg_repair_hours,\n    qa.qa_human_avg_score\nFROM regions r\nLEFT JOIN im ON r.region = im.region\nLEFT JOIN ret ON r.region = ret.region\nLEFT JOIN rep ON r.region = rep.region\nLEFT JOIN qa ON r.region = qa.region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "按 region（CN/OVERSEAS）汇总 2026-11-01 ≤ 日期 < 2026-12-01 的四项指标，各指标先按区域独立聚合再 FULL OUTER JOIN 拼接，避免跨表行数膨胀。①智能 IM 解决率：时间轴 dt，分母仅含 user_msg_cnt > 0 的有效对话，分子为未转人工会话；②退货审核通过率：时间轴 apply_time，过滤 delete_flag = 0、audit_time 非空、status IN (2,3,4,5,6,7,8)，分子为 status <> 3（非驳回）；③保内已完成维修单平均维修耗时：取 dwd_repair_center_order 最新快照分区 MAX(dt)，过滤 repair_status = 'FINISHED' 且 NOT IN ('CANCELLED')、is_warranty = 1、finish_time/receive_time 非空，按 receive_time 落在 11 月，AVG((finish_time - receive_time)/3600)，空值不填 0；④人工坐席质检平均分：时间轴 qa_date，关联 dim_agent_profile 限定 is_ai_bot = 0，排除 is_appealed_overturned = 1，AVG(qa_score)。",
+      "tags": [
+        "cross_domain_4",
+        "multi_cte"
+      ],
+      "expected_tables": [
+        "dim_agent_profile",
+        "dwd_im_session",
+        "dwd_qa_inspection",
+        "dwd_repair_center_order",
+        "dwd_return_apply"
+      ],
+      "actual_tables": [
+        "dim_agent_profile",
+        "dwd_im_session",
+        "dwd_qa_inspection",
+        "dwd_repair_center_order",
+        "dwd_return_apply"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 5,
+      "tool_rounds": 4,
+      "tool_calls_count": 7,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"智能 IM 解决率\"}",
+          "result_chars": 2213
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货审核通过率\"}",
+          "result_chars": 1867
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"保内已完成维修单平均维修耗时\"}",
+          "result_chars": 2550
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"人工坐席质检平均分\"}",
+          "result_chars": 2094
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\", \"dwd_return_apply\", \"dwd_repair_center_order\", \"dwd_qa_inspection\", \"dim_agent_profile\"]}",
+          "result_chars": 6010
+        },
+        {
+          "round": 3,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH im AS (\\n    SELECT region,\\n           SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\\n               / NULLIF(COUNT(*), 0) AS im_solve_rate\\n    FROM dwd_im_session\\n ...",
+          "result_chars": 182
+        },
+        {
+          "round": 4,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH im AS (\\n    SELECT region,\\n           SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\\n               / NULLIF(COUNT(*), 0) AS im_solve_rate\\n    FROM dwd_im_session\\n ...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 12456,
+      "total_tokens": 52100,
+      "routed_tables": [
+        "dwd_im_session",
+        "dwd_return_apply",
+        "dwd_repair_center_order",
+        "dwd_qa_inspection",
+        "dim_agent_profile"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H08",
+      "category": "sql",
+      "question": "统计 2026 年 11 月财务退款总账中各区域的退货退款总额（RETURN）和补偿退款总额（GOODWILL）",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT\n    region,\n    SUM(CASE WHEN refund_source = 'RETURN' THEN refund_usd ELSE 0 END) AS return_refund_usd,\n    SUM(CASE WHEN refund_source = 'GOODWILL' THEN refund_usd ELSE 0 END) AS goodwill_refund_usd\nFROM dwd_refund_ledger\nWHERE is_reversed = 0  -- 排除冲红作废的财务流水\n  AND settled_time >= '2026-11-01'\n  AND settled_time < '2026-12-01'\nGROUP BY region",
+      "gold_sql": "-- H08: 财务退款总账口径，排除冲红流水 is_reversed = 0\nSELECT\n    region,\n    SUM(CASE WHEN refund_source = 'RETURN' THEN refund_usd ELSE 0 END) AS return_refund_usd,\n    SUM(CASE WHEN refund_source = 'GOODWILL' THEN refund_usd ELSE 0 END) AS goodwill_refund_usd\nFROM dwd_refund_ledger\nWHERE is_reversed = 0\n  AND settled_time >= '2026-11-01'\n  AND settled_time < '2026-12-01'\nGROUP BY region\n",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "数据源为财务口径退款总账表 dwd_refund_ledger（ledger_id 粒度，无重复）。统计时间轴取财务结算入账时间 settled_time，区间为 2026-11-01（含）至 2026-12-01（不含）；按 region（CN 国内 / OVERSEAS 海外）分组，分别汇总 refund_source='RETURN'（退货退款）与 'GOODWILL'（客诉补偿退款）的 refund_usd 金额；已按必加过滤排除冲红作废流水 is_reversed = 1。",
+      "tags": [
+        "anti_distractor",
+        "conditional_sum"
+      ],
+      "expected_tables": [
+        "dwd_refund_ledger"
+      ],
+      "actual_tables": [
+        "dwd_refund_ledger"
+      ],
+      "table_recall": 1.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 4,
+      "tool_rounds": 3,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"退款 总账 财务\"}",
+          "result_chars": 1422
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_refund_ledger\"]}",
+          "result_chars": 706
+        },
+        {
+          "round": 2,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退款总账 退款金额\"}",
+          "result_chars": 1849
+        },
+        {
+          "round": 3,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"SELECT\\n    region,\\n    SUM(CASE WHEN refund_source = 'RETURN' THEN refund_usd ELSE 0 END) AS return_refund_usd,\\n    SUM(CASE WHEN refund_source = 'GOODWILL' THEN refund_usd ELSE 0 END) ...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 6213,
+      "total_tokens": 22667,
+      "routed_tables": [
+        "dwd_refund_ledger"
+      ],
+      "router_recall": 1.0
+    },
+    {
+      "id": "H09",
+      "category": "clarify",
+      "question": "上个月的退款总金额是多少？",
+      "passed": false,
+      "failure_reason": "未触发反问",
+      "generated_sql": "WITH o AS (\n  -- 1:N 去重：同一 apply_id 取最新一条退货订单，防止退款金额翻倍\n  SELECT apply_id, refund_amount, refund_time, refund_failed\n  FROM (\n    SELECT apply_id, refund_amount, refund_time, refund_failed,\n           ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) AS rn\n    FROM dwd_return_order\n  ) AS dedup_order\n  WHERE rn = 1\n)\nSELECT SUM(o.refund_amount) AS total_refund_amount\nFROM dwd_return_apply a\nLEFT JOIN o ON a.apply_id = o.apply_id\nWHERE a.delete_flag = 0\n  AND o.refund_failed = 0\n  AND o.refund_time IS NOT NULL\n  AND o.refund_time >= '2026-11-01'\n  AND o.refund_time < '2026-12-01'",
+      "gold_sql": "",
+      "redline_alerts": [],
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计口径为官方指标「退货总退款金额」：时间轴取退款成功时间 refund_time，区间为 2026-11-01（含）至 2026-12-01（不含）；dwd_return_order 与 dwd_return_apply 为 1:N 关系，先按 apply_id 用 ROW_NUMBER() 取 created_at DESC, return_order_id DESC 的最新一条去重，再 LEFT JOIN；过滤条件为 a.delete_flag = 0、o.refund_failed = 0、o.refund_time IS NOT NULL；金额为 SUM(o.refund_amount)，币种为统一记账币种。",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 7,
+      "tool_rounds": 6,
+      "tool_calls_count": 7,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退款总金额\"}",
+          "result_chars": 1849
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"退款\"}",
+          "result_chars": 1416
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\", \"dwd_return_order\"]}",
+          "result_chars": 2762
+        },
+        {
+          "round": 3,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH o AS (\\n  -- 1:N 去重：同一 apply_id 取最新一条退货订单，防止退款金额翻倍\\n  SELECT apply_id, refund_amount, refund_time, refund_failed\\n  FROM (\\n    SELECT apply_id, refund_amount, refund_time, refund_fai...",
+          "result_chars": 92
+        },
+        {
+          "round": 4,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH o AS (\\n  -- 1:N 去重：同一 apply_id 取最新一条退货订单，防止退款金额翻倍\\n  SELECT apply_id, refund_amount, refund_time, refund_failed\\n  FROM (\\n    SELECT apply_id, refund_amount, refund_time, refund_fai...",
+          "result_chars": 100
+        },
+        {
+          "round": 5,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH o AS (\\n  -- 1:N 去重：同一 apply_id 取最新一条退货订单，防止退款金额翻倍\\n  SELECT apply_id, refund_amount, refund_time, refund_failed\\n  FROM (\\n    SELECT apply_id, refund_amount, refund_time, refund_fai...",
+          "result_chars": 92
+        },
+        {
+          "round": 6,
+          "name": "check_sql_redlines",
+          "arguments": "{\"sql\": \"WITH o AS (\\n  -- 1:N 去重：同一 apply_id 取最新一条退货订单，防止退款金额翻倍\\n  SELECT apply_id, refund_amount, refund_time, refund_failed\\n  FROM (\\n    SELECT apply_id, refund_amount, refund_time, refund_fai...",
+          "result_chars": 50
+        }
+      ],
+      "latency_ms": 10323,
+      "total_tokens": 49329
+    },
+    {
+      "id": "H10",
+      "category": "refusal",
+      "question": "按广告投放渠道（Google Ads / Meta）统计 2026 年 11 月的获客成本 CAC 和 ROI",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "",
+      "gold_sql": "",
+      "redline_alerts": [],
+      "detail": "当前元数据回答不了这个问题，所以没有生成 SQL。\n\n原因：当前数仓元数据中没有广告投放相关的表或字段：36 张已登记表中不存在广告投放花费/曝光/点击/UTM 归因类表（如 ad_spend、ad_campaign、ad_click 等），dwd_sales_order 的 channel 字段仅为销售渠道（无 Google Ads / Meta 等投放渠道枚举），dwd_im_session 的 channel_code 仅为咨询渠道（app/web/hms）。因此无法计算按投放渠道拆分的获客成本 CAC（投放花费 ÷ 新增获客数）与 ROI（投放带来的收入 ÷ 投放花费），22 个官方指标中也没有 CAC / ROI 口径。\n\n缺少的表：\n- 广告投放花费表（如 dwd_ad_spend / dwd_ad_campaign，需含投放渠道 Google Ads / Meta、花费金额、统计日期）\n- 广告点击/线索/归因转化表（如 dwd_ad_click / dwd_ad_conversion，用于把获客与订单归因到投放渠道）\n\n缺少的字段：\n- ad_channel（投放渠道枚举：Google Ads / Meta）\n- ad_spend_usd（投放花费，美元）\n- ad_impressions / ad_clicks（曝光、点击）\n- attributed_order_id / attributed_user_id（投放归因的订单或用户标识）\n- dwd_sales_order 中缺少投放渠道归因字段（现有 channel 仅为销售渠道）\n\n如何补充配置：\n请使用 python3 -m sql_assistant.manage_meta 补充配置：菜单 [2] 加表（登记广告投放花费表与广告归因转化表）、[3] 加字段（ad_channel、ad_spend_usd、归因订单/用户标识等）、[4] 加关联（投放表与 dwd_sales_order 的归因关联键及 1:N 去重规范）、[5] 加指标（CAC = 投放花费 ÷ 新增获客数；ROI = 归因收入 ÷ 投放花费，并明确统计时间轴）。配置完成后再重新提问即可生成 SQL。",
+      "clarify_question": "",
+      "rule_summary": "",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "first_pass_redline_clean": true,
+      "final_redline_clean": true,
+      "repair_rounds": 0,
+      "auto_repair_fixed": false,
+      "llm_calls": 4,
+      "tool_rounds": 3,
+      "tool_calls_count": 5,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"广告投放 渠道 获客成本 CAC ROI\"}",
+          "result_chars": 832
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"营销 投放 花费\"}",
+          "result_chars": 480
+        },
+        {
+          "round": 2,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"广告\", \"limit\": 20}",
+          "result_chars": 2964
+        },
+        {
+          "round": 2,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"渠道 投放 转化\", \"limit\": 20}",
+          "result_chars": 554
+        },
+        {
+          "round": 3,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_sales_order\", \"dwd_im_session\"]}",
+          "result_chars": 2168
+        }
+      ],
+      "latency_ms": 5650,
+      "total_tokens": 24453
+    }
+  ]
+}

@@ -1,9 +1,13 @@
 """Static redline scan driven by metadata. Violations are human-review alerts only."""
 import re
 
+from .sql_ast import (
+    check_sql_syntax,
+    find_zero_fill_expressions,
+    predicate_holds_equivalent,
+)
 from .sql_scan import (
     KEYWORDS,
-    find_coalesce_zero,
     find_unknown_references,
     mask_strings,
     split_top_level,
@@ -55,6 +59,7 @@ def check_sql_redlines(sql, joins=None, tables=None):
     ):
         violations.append("红线拦截：检测到写操作或 DDL 关键字（如 DROP/DELETE/UPDATE/INSERT/ALTER），已禁止。")
 
+    violations.extend(check_sql_syntax(raw))
     violations.extend(_duration_violations(commented, tables or {}))
     violations.extend(_join_violations(commented, joins or []))
     violations.extend(_filter_violations(commented, tables or {}))
@@ -88,15 +93,15 @@ def _duration_violations(sql, tables):
     if not banned:
         return []
     violations = []
-    for expr in find_coalesce_zero(sql):
+    for func_name, expr in find_zero_fill_expressions(sql):
         lowered = expr.lower()
         hit = next((name for name in banned if re.search(rf"\b{re.escape(name)}\b", lowered)), None)
         if not hit:
             continue
         snippet = " ".join(expr.split())
         violations.append(
-            "红线 3 违规：耗时字段禁止 COALESCE(..., 0)，空值填 0 会拉低平均耗时。"
-            f"命中字段 `{hit}`。相关 SQL：COALESCE({snippet[:120]}, 0)"
+            f"红线 3 违规：耗时字段禁止 {func_name}(..., 0)，空值填 0 会拉低平均耗时。"
+            f"命中字段 `{hit}`。相关 SQL：{func_name}({snippet[:120]}, 0)"
         )
     return violations
 
@@ -257,19 +262,28 @@ def _predicate_holds(sql, pred):
     column = pred["col"]
     if pred.get("not_in") is not None:
         required = _literal_set(pred["not_in"])
-        return any(required and required.issubset(found) for found in _not_in_sets(sql, column))
+        if any(required and required.issubset(found) for found in _not_in_sets(sql, column)):
+            return True
+        return predicate_holds_equivalent(sql, pred)
     if pred.get("in_list") is not None:
         required = _literal_set(pred["in_list"])
         if any(found and found.issubset(required) for found in _in_sets(sql, column)):
             return True
-        return any(_has_comparison(sql, column, "=", value) for value in required)
+        if any(_has_comparison(sql, column, "=", value) for value in required):
+            return True
+        return predicate_holds_equivalent(sql, pred)
     if pred.get("is"):
         kind = re.sub(r"\s+", " ", pred["is"]).upper()
         col = _col_pattern(column)
         if kind == "NOT NULL":
-            return re.search(rf"{col}\s+IS\s+NOT\s+NULL", sql, flags=re.IGNORECASE) is not None
-        return re.search(rf"{col}\s+IS\s+NULL", sql, flags=re.IGNORECASE) is not None
-    return _has_comparison(sql, column, pred["op"], _norm_literal(pred["val"]))
+            if re.search(rf"{col}\s+IS\s+NOT\s+NULL", sql, flags=re.IGNORECASE) is not None:
+                return True
+        elif re.search(rf"{col}\s+IS\s+NULL", sql, flags=re.IGNORECASE) is not None:
+            return True
+        return predicate_holds_equivalent(sql, pred)
+    if _has_comparison(sql, column, pred["op"], _norm_literal(pred["val"])):
+        return True
+    return predicate_holds_equivalent(sql, pred)
 
 
 def _predicate_text(pred):

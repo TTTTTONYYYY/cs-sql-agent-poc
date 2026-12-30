@@ -3,7 +3,7 @@ import json
 import logging
 import threading
 
-from .feishu_events import choice_from_value, handle_feishu_event, parse_text_content
+from .feishu_events import handle_feishu_event, parse_card_action, parse_text_content
 
 logger = logging.getLogger("sql_assistant.feishu")
 
@@ -74,18 +74,21 @@ def serve(app_id, app_secret, handler):
         action = data.event.action if data.event else None
         context = data.event.context if data.event else None
         operator = data.event.operator if data.event else None
+        parsed_action = parse_card_action(action.value if action else None)
         event = {
             "type": "card",
             "chat_id": context.open_chat_id if context else "",
             "user_id": operator.open_id if operator else "",
             "sender_type": "user",
-            "choice": choice_from_value(action.value if action else None),
+            "choice": parsed_action.get("choice", "") if parsed_action.get("kind") == "choice" else "",
+            "feedback": parsed_action.get("rating", "") if parsed_action.get("kind") == "feedback" else "",
+            "trace_id": parsed_action.get("trace_id", "") if parsed_action.get("kind") == "feedback" else "",
             "message_id": context.open_message_id if context else "",
         }
         threading.Thread(target=deliver, args=(event,), daemon=True).start()
         toast = CallBackToast()
         toast.type = "info"
-        toast.content = "已收到，正在生成"
+        toast.content = "感谢反馈，已记录" if parsed_action.get("kind") == "feedback" else "已收到，正在生成"
         response = P2CardActionTriggerResponse()
         response.toast = toast
         return response
