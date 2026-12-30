@@ -1,11 +1,12 @@
 """Load metadata YAML configs and prompt templates into a pure-text LLM context."""
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
 import yaml
 
 from .dates import previous_month, previous_week
-from .retriever import _build_catalog_overview, select_context
+from .retriever import _build_catalog_overview
 
 ROOT = Path(__file__).resolve().parents[1]
 METADATA_DIR = ROOT / "metadata"
@@ -25,23 +26,24 @@ def _format_filter_item(item):
 
 
 def load_bundle(metadata_dir=None, prompts_dir=None):
-    """Load tables, joins, metrics, system prompt, and few-shot examples from disk."""
+    """Load tables, joins, metrics, system prompt from disk."""
     mdir = Path(metadata_dir) if metadata_dir else METADATA_DIR
     pdir = Path(prompts_dir) if prompts_dir else PROMPTS_DIR
 
     tables = (yaml.safe_load((mdir / "tables.yaml").read_text(encoding="utf-8")) or {}).get("tables", {})
     joins = (yaml.safe_load((mdir / "joins.yaml").read_text(encoding="utf-8")) or {}).get("joins", [])
     metrics = (yaml.safe_load((mdir / "metrics.yaml").read_text(encoding="utf-8")) or {}).get("metrics", [])
+    ids = [item["id"].strip().casefold() for item in metrics]
+    if "" in ids or len(ids) != len(set(ids)):
+        raise ValueError("指标 ID 不能为空或重复。")
     system_prompt = (pdir / "system_prompt.md").read_text(encoding="utf-8").strip()
-    examples = (yaml.safe_load((pdir / "few_shot_examples.yaml").read_text(encoding="utf-8")) or {}).get("examples", [])
 
     return {
         "tables": tables,
         "joins": joins,
         "metrics": metrics,
         "system_prompt": system_prompt,
-        "examples": examples,
-    }
+        }
 
 
 def _format_tables(tables):
@@ -107,74 +109,7 @@ def _format_metrics(metrics):
     return "\n".join(lines)
 
 
-def _format_examples(examples):
-    lines = ["## 标准 SQL 代码风格范例（Few-Shot）"]
-    for idx, ex in enumerate(examples, 1):
-        lines.append(
-            f"\n### 范例 {idx}：{ex.get('title', '')}\n"
-            f"- 提问：{ex.get('question', '')}\n"
-            f"- 类型：{ex.get('query_type', '')} | 口径说明：{ex.get('rule_summary', '')}\n"
-            f"```sql\n{ex.get('sql', '').strip()}\n```"
-        )
-    return "\n".join(lines)
-
-
-def build_system_prompt(
-    today=None,
-    bundle=None,
-    *,
-    query="",
-    history_text="",
-    route_threshold=8,
-    max_tables=6,
-    max_examples=3,
-    force_route=False,
-):
-    """Assemble the complete text-only system prompt (zero warehouse rows included)."""
-    base_bundle = bundle or load_bundle()
-    catalog_overview = ""
-    if (query or "").strip():
-        routed = select_context(
-            query,
-            base_bundle,
-            route_threshold=route_threshold,
-            max_tables=max_tables,
-            max_examples=max_examples,
-            force_route=force_route,
-            history_text=history_text,
-        )
-        current_bundle = routed["bundle"]
-        catalog_overview = routed.get("catalog_overview") or ""
-    else:
-        current_bundle = base_bundle
-
-    ref = today or date.today()
-    month_start, month_end = previous_month(ref)
-    week_start, week_end = previous_week(ref)
-    sections = [
-        current_bundle["system_prompt"],
-        (
-            "\n---\n\n## 当前业务基准日\n"
-            f"- 今日日期为 `{ref.isoformat()}`。相对时间一律使用左闭右开区间。\n"
-            f"- 上个月：`{month_start.isoformat()}` ≤ 日期 < `{month_end.isoformat()}`。\n"
-            f"- 上周：上一个自然周（周一至周日）`{week_start.isoformat()}` ≤ 日期 < `{week_end.isoformat()}`。\n"
-            f"- 本月：`{ref.replace(day=1).isoformat()}` ≤ 日期 < 下月 1 日。"
-        ),
-        _format_tables(current_bundle["tables"]),
-        _format_joins(current_bundle["joins"]),
-        _format_metrics(current_bundle["metrics"]),
-        _format_examples(current_bundle["examples"]),
-    ]
-    if catalog_overview:
-        sections.append(
-            "## 其他业务域表概览（未展开字段）\n"
-            "以下表存在于全量元数据中但本次未展开字段；如用户需求必须使用这些表且信息不足，请明确反问或提示补充检索范围，切勿编造字段。\n"
-            + catalog_overview
-        )
-    return "\n\n".join(sections)
-
-
-def build_agent_system_prompt(today=None, bundle=None):
+def build_agent_system_prompt(today=None, bundle=None, max_tool_rounds=6):
     """Assemble the slim system prompt for Function Calling agent mode (metadata fetched on demand)."""
     base_bundle = bundle or load_bundle()
     all_tables = base_bundle.get("tables") or {}
@@ -185,13 +120,20 @@ def build_agent_system_prompt(today=None, bundle=None):
 
     overview = _build_catalog_overview(all_tables, [])
     metric_names = "、".join(
-        f"{m.get('name', '')}({m.get('id', '')})" for m in all_metrics[:24] if m.get("id")
+        f"{m.get('name', '')}({m.get('id', '')})" for m in all_metrics if m.get("id")
     )
-    if len(all_metrics) > 24:
-        metric_names += f" 等共 {len(all_metrics)} 个指标"
+
+    # Keep common filter values visible across turns without injecting full schemas.
+    enums = Counter(
+        (column["name"], column["enums"])
+        for table in all_tables.values() for column in table.get("columns", [])
+        if isinstance(column.get("enums"), str) and column["enums"]
+    )
+    common = [f"{name} ({values})" for (name, values), count in enums.items() if count > 1]
 
     sections = [
         base_bundle["system_prompt"],
+        f"每次用户输入最多 {max_tool_rounds} 轮工具调用。每轮可以同时提出多个请求。",
         (
             "\n---\n\n## 当前业务基准日\n"
             f"- 今日日期为 `{ref.isoformat()}`。相对时间一律使用左闭右开区间。\n"
@@ -202,29 +144,15 @@ def build_agent_system_prompt(today=None, bundle=None):
         (
             "## 元数据目录概览（按需调用工具查看字段与口径）\n"
             f"- 当前数仓共登记 **{len(all_tables)} 张表**、**{len(all_metrics)} 个官方指标**。"
-            "下方仅列出表名，完整字段、枚举值、必加过滤、分区规则、1:N 关联规范及指标公式必须通过工具获取：\n"
+            "下方为表名和指标索引。详细口径和字段可按需查询。\n"
             + (overview or "- （暂无登记表）")
             + (f"\n- 官方指标索引：{metric_names}" if metric_names else "")
         ),
-        (
-            "## 工具调用工作流（Function Calling 纪律）\n"
-            "1. **先查后写，严禁凭记忆猜字段/枚举/过滤**：拿到需求后，先调用 `search_catalog`、`get_metric_definition` 或 `get_table_details` 查阅真实字段、枚举值和 `joins.yaml` 关联规范（可在同一轮并行发起多个工具调用以减少往返）。\n"
-            "2. **追问修改也要核对原表**：若是在上一轮 SQL 上做追问修改，涉及到新增条件或改动口径时，也应调用 `get_table_details` 核对涉及表的字段与枚举。\n"
-            "3. **及时反问或拒答**：若检索后确认元数据缺少所需表或字段，直接按 JSON 协议输出 `status: \"unsupported\"`；若存在多业务线或时间轴歧义，输出 `status: \"clarify\"`。\n"
-            "4. **交卷前必须自检红线**：写出 SQL 草稿后，务必调用 `check_sql_redlines` 做静态红线扫描；若返回违规项，先修正再自检，确认无违规后再输出最终 JSON。\n"
-            "5. **最终回复格式**：停止调用工具后，只能输出一个符合第五节协议的纯 JSON 对象（`status` 为 `ok` / `clarify` / `unsupported`），不要附加额外解释文字。"
-        ),
     ]
+    if common:
+        sections.append("常见枚举（适用范围以具体表为准）：" + "；".join(common))
     return "\n\n".join(sections)
 
 
-def inspect_prompt(today=None, *, query="", force_route=False, max_tables=6, engine="workflow"):
-    """Return the exact text context sent to the LLM for transparency inspection."""
-    if engine == "agent":
-        return build_agent_system_prompt(today=today)
-    return build_system_prompt(
-        today=today,
-        query=query,
-        force_route=force_route,
-        max_tables=max_tables,
-    )
+def inspect_prompt(today=None, *, max_tool_rounds=6):
+    return build_agent_system_prompt(today=today, max_tool_rounds=max_tool_rounds)

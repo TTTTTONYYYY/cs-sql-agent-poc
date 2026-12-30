@@ -1,9 +1,9 @@
 """Feishu interactive card payloads. No network calls."""
 
 
-def clarify_card(question, options):
-    body = question.strip() + "\n\n可以直接点选，也可以打字回复。"
-    return _card("需要确认口径", "orange", body, options)
+def clarify_card(question, options, trace_id=""):
+    body = question.strip() + "\n\n" + ("可以直接点选，也可以打字回复。" if options else "请打字回复。")
+    return _card("需要确认口径", "orange", body, options, trace_id=trace_id)
 
 
 def result_card(text, trace_id=None):
@@ -18,7 +18,7 @@ def refusal_card(text):
     return _card("当前配置回答不了", "red", text, None)
 
 
-def _card(title, template, markdown_text, buttons, raw_actions=None):
+def _card(title, template, markdown_text, buttons, raw_actions=None, trace_id=""):
     elements = [{"tag": "div", "text": {"tag": "lark_md", "content": markdown_text}}]
     if buttons:
         elements.append(
@@ -29,7 +29,7 @@ def _card(title, template, markdown_text, buttons, raw_actions=None):
                         "tag": "button",
                         "text": {"tag": "plain_text", "content": label},
                         "type": "primary" if index == 0 else "default",
-                        "value": {"choice": label},
+                        "value": {"choice": label, "trace_id": trace_id},
                     }
                     for index, label in enumerate(buttons)
                 ],

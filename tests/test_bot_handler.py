@@ -30,7 +30,7 @@ class ScriptModel:
         self.replies = list(replies)
         self.seen = []
 
-    def __call__(self, messages):
+    def __call__(self, messages, **kwargs):
         self.seen.append(messages)
         if not self.replies:
             raise AssertionError("模型脚本没有更多回复")
@@ -52,7 +52,7 @@ def ok_payload(sql=OK_SQL, summary="按 dt 统计有效会话的 IM 解决率"):
     )
 
 
-def handler(script, store=None, feedback_store=None, trace_store=None, max_repair_rounds=1):
+def handler(script, store=None, feedback_store=None, trace_store=None):
     return BotHandler(
         bundle=load_bundle(),
         today=AS_OF,
@@ -60,7 +60,6 @@ def handler(script, store=None, feedback_store=None, trace_store=None, max_repai
         complete_fn=script,
         feedback_store=feedback_store,
         trace_store=trace_store,
-        max_repair_rounds=max_repair_rounds,
     )
 
 
@@ -122,7 +121,7 @@ class BotHandlerTest(unittest.TestCase):
         self.assertIn("智能 IM 解决率", script.seen[1][-1]["content"])
         self.assertEqual(script.seen[1][-2]["role"], "assistant")
 
-    def test_typed_answer_and_fallback_options(self):
+    def test_typed_answer_without_options(self):
         script = ScriptModel(
             [
                 json.dumps({"status": "clarify", "clarify_question": "解决率指哪一个？"}, ensure_ascii=False),
@@ -131,15 +130,14 @@ class BotHandlerTest(unittest.TestCase):
         )
         bot = handler(script)
         asked = bot.handle_text("c:u", "上个月的解决率是多少？")
-        labels = [item["text"]["content"] for item in asked.card["elements"][-1]["actions"]]
-        self.assertIn("智能 IM 解决率", labels)
-        self.assertIn("智能工单 AI 解决率", labels)
+        self.assertEqual(len(asked.card["elements"]), 1)
+        self.assertIn("打字", asked.text)
         answered = bot.handle_text("c:u", "智能工单 AI 解决率")
         self.assertEqual(answered.kind, "ok")
         self.assertNotIn("上一轮 SQL", script.seen[1][-1]["content"])
         self.assertIn("智能工单 AI 解决率", script.seen[1][-1]["content"])
 
-    def test_followup_keeps_previous_sql_and_new_question_resets(self):
+    def test_followup_keeps_previous_sql_and_bounds_history(self):
         script = ScriptModel(
             [
                 ok_payload(),
@@ -153,9 +151,9 @@ class BotHandlerTest(unittest.TestCase):
         revised = bot.handle_text("c:u", "改成按周看")
         self.assertEqual(revised.kind, "ok")
         followup = script.seen[1][-1]["content"]
-        self.assertIn("上一轮 SQL", followup)
+        self.assertIn("dwd_im_session", script.seen[1][-2]["content"])
         self.assertIn("改成按周看", followup)
-        self.assertIn("dwd_im_session", followup)
+        self.assertEqual(len(script.seen[1]), 4)
         bot.handle_text("c:u", "统计 2026 年 11 月海外 IM 请求量")
         self.assertNotIn("上一轮 SQL", script.seen[2][-1]["content"])
 
@@ -166,7 +164,7 @@ class BotHandlerTest(unittest.TestCase):
             handler(script, store).handle_text("oc:ou", "上个月各区域的 IM 解决率是多少？")
             reloaded = handler(script, SessionStore(tmp))
             reloaded.handle_text("oc:ou", "只看海外")
-        self.assertIn("上一轮 SQL", script.seen[1][-1]["content"])
+        self.assertIn("dwd_im_session", script.seen[1][-2]["content"])
         self.assertIn("只看海外", script.seen[1][-1]["content"])
 
     def test_refusal_explains_what_to_configure(self):
@@ -191,51 +189,30 @@ class BotHandlerTest(unittest.TestCase):
         self.assertNotIn("未能生成 SQL", outgoing.text)
         self.assertEqual(outgoing.card["header"]["template"], "red")
 
-    def test_redline_excerpt_is_attached_to_the_sql(self):
-        script = ScriptModel(
-            [
-                ok_payload(
-                    sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply",
-                    summary="退货申请单量",
-                )
-            ]
-        )
-        outgoing = handler(script, max_repair_rounds=0).handle_text("c:u", "数一下退货申请")
-        self.assertIn("delete_flag = 0", outgoing.text)
-        self.assertIn("dwd_return_apply", outgoing.text)
-        self.assertIn("SELECT COUNT(*) AS cnt FROM dwd_return_apply", outgoing.text)
+    def test_risk_pauses_delivery(self):
+        script = ScriptModel([ok_payload("SELECT 1; DROP TABLE t")])
+        bot = handler(script)
+        result = bot.handle_text("c:u", "查询")
+        self.assertEqual(result.kind, "blocked")
+        self.assertNotIn("SELECT", result.text)
+        self.assertIsNone(result.card)
+        self.assertFalse(bot.store.get("c:u").last_sql)
+        self.assertEqual(len(script.seen), 1)
 
-    def test_auto_repair_fixes_redline_and_adds_audit_note(self):
-        script = ScriptModel(
-            [
-                ok_payload(
-                    sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply",
-                    summary="退货申请单量",
-                ),
-                ok_payload(
-                    sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply WHERE delete_flag = 0",
-                    summary="退货申请单量",
-                ),
-            ]
-        )
-        outgoing = handler(script, max_repair_rounds=1).handle_text("c:u", "数一下退货申请")
-        self.assertEqual(outgoing.kind, "ok")
-        self.assertEqual(len(script.seen), 2)
-        self.assertIn("自动复检修复", outgoing.text)
-        self.assertIn("delete_flag = 0", outgoing.text)
-
-    def test_auto_repair_exhausts_budget_and_warns(self):
-        script = ScriptModel(
-            [
-                ok_payload(sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply", summary="退货"),
-                ok_payload(sql="SELECT COUNT(*) AS cnt FROM dwd_return_apply", summary="退货"),
-            ]
-        )
-        outgoing = handler(script, max_repair_rounds=1).handle_text("c:u", "数一下退货申请")
-        self.assertEqual(outgoing.kind, "ok")
-        self.assertEqual(len(script.seen), 2)
-        self.assertIn("已自动尝试修正 1 次", outgoing.text)
-        self.assertIn("delete_flag = 0", outgoing.text)
+    def test_expired_choice_and_clarification_resume(self):
+        prompt = json.dumps({"status": "clarify", "clarify_question": "哪种？", "clarify_options": ["IM"]})
+        script = ScriptModel([prompt, prompt, ok_payload()])
+        with tempfile.TemporaryDirectory() as tmp:
+            bot = handler(script, SessionStore(tmp))
+            first = bot.handle_text("c:u", "上个月的解决率")
+            old = first.card["elements"][-1]["actions"][0]["value"]
+            bot = handler(script, SessionStore(tmp))
+            second = bot.handle_text("c:u", "补充")
+            self.assertEqual(bot.handle_choice("c:u", **old).kind, "error")
+            choice = second.card["elements"][-1]["actions"][0]["value"]
+            self.assertEqual(bot.handle_choice("c:u", **choice).kind, "ok")
+            self.assertEqual(script.seen[-1][1]["content"], "上个月的解决率")
+            self.assertEqual(bot.handle_choice("c:u", **choice).kind, "error")
 
     def test_feedback_buttons_and_correction_capture(self):
         from sql_assistant.feedback import FeedbackStore

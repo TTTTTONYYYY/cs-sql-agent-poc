@@ -122,6 +122,14 @@ def upsert_metric(
     mpath = mdir / "metrics.yaml"
     data = _load_yaml(mpath)
     metrics = data.setdefault("metrics", [])
+    metric_id = metric_id.strip()
+    if not metric_id:
+        raise ValueError("指标 ID 不能为空。")
+    matches = [item for item in metrics if item["id"].strip().casefold() == metric_id.casefold()]
+    if len(matches) > 1:
+        raise ValueError("指标 ID 重复，请先整理指标文件。")
+    if matches:
+        metric_id = matches[0]["id"]
     entry = {
         "id": metric_id,
         "name": name,

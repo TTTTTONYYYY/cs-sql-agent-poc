@@ -47,7 +47,7 @@ def parse_card_action(value):
                 "trace_id": str(value.get("trace_id") or "").strip(),
             }
         if "choice" in value:
-            return {"kind": "choice", "choice": str(value.get("choice") or "").strip()}
+            return {"kind": "choice", "choice": str(value.get("choice") or "").strip(), "trace_id": value.get("trace_id", "")}
     return {"kind": "unknown"}
 
 
@@ -96,7 +96,7 @@ def handle_feishu_event(handler, event):
                 trace_id=event.get("trace_id") or "",
                 message_id=message_id,
             )
-        return handler.handle_choice(key, event.get("choice") or "", message_id=message_id)
+        return handler.handle_choice(key, event.get("choice") or "", message_id=message_id, trace_id=event.get("trace_id", ""))
     from .handler import Outgoing
 
     return Outgoing("error", "暂不支持这种飞书事件。请发送文字，或点选口径按钮。")

@@ -15,7 +15,6 @@ from sql_assistant.feedback import FeedbackStore  # noqa: E402
 from sql_assistant.llm import complete_with_meta, get_last_call_meta  # noqa: E402
 from sql_assistant.loader import load_bundle  # noqa: E402
 from sql_assistant.redline_checker import check_sql_redlines  # noqa: E402
-from sql_assistant.sql_ast import check_sql_syntax, find_zero_fill_expressions  # noqa: E402
 from sql_assistant.telemetry import TraceStore, summarize_traces  # noqa: E402
 
 
@@ -136,9 +135,6 @@ class ResilienceAndFlywheelTest(unittest.TestCase):
                 {
                     "trace_id": "t1",
                     "terminal": "ok",
-                    "initial_redline_count": 1,
-                    "final_redline_count": 0,
-                    "repair_rounds": 1,
                     "latency_ms": 800,
                     "total_tokens": 500,
                 }
@@ -146,10 +142,8 @@ class ResilienceAndFlywheelTest(unittest.TestCase):
             store.record(
                 {
                     "trace_id": "t2",
-                    "terminal": "ok",
-                    "initial_redline_count": 0,
-                    "final_redline_count": 0,
-                    "repair_rounds": 0,
+                    "terminal": "blocked",
+                    "tool_calls_count": 3,
                     "latency_ms": 400,
                     "total_tokens": 300,
                 }
@@ -157,13 +151,12 @@ class ResilienceAndFlywheelTest(unittest.TestCase):
             records = TraceStore(tmp).list_records()
             self.assertEqual(len(records), 2)
             summary = summarize_traces(records)
-            self.assertEqual(summary["ok_count"], 2)
-            self.assertAlmostEqual(summary["first_pass_redline_clean_rate"], 0.5)
-            self.assertAlmostEqual(summary["final_redline_clean_rate"], 1.0)
-            self.assertAlmostEqual(summary["repair_fix_rate"], 1.0)
+            self.assertEqual(summary["ok_count"], 1)
+            self.assertEqual(summary["blocked_count"], 1)
+            self.assertEqual(summary["tool_calls_count"], 3)
             self.assertEqual(summary["total_tokens"], 800)
 
-    def test_feedback_flywheel_stats_export_and_promote(self):
+    def test_feedback_stats_and_export(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             store = FeedbackStore(tmp_path / "fb")
@@ -183,27 +176,13 @@ class ResilienceAndFlywheelTest(unittest.TestCase):
             bad_data = json.loads(bad_path.read_text(encoding="utf-8"))
             self.assertEqual(bad_data["badcases"][0]["corrected_sql"], "SELECT 2 FROM dwd_im_session")
 
-            ex_path = tmp_path / "examples.yaml"
-            self.assertTrue(store.promote_to_fewshot("tr1", examples_path=ex_path))
-            self.assertFalse(store.promote_to_fewshot("tr1", examples_path=ex_path))
-            self.assertTrue(store.promote_to_fewshot("tr2", examples_path=ex_path))
-
-    def test_sql_ast_syntax_zero_fill_and_equivalents(self):
-        self.assertTrue(check_sql_syntax("SELECT 'unclosed FROM dwd_im_session"))
-        self.assertTrue(check_sql_syntax("SELECT COUNT(*) FROM dwd_im_session; DROP TABLE dwd_im_session"))
-        self.assertEqual(
-            find_zero_fill_expressions("SELECT IFNULL(a, 0), NVL(b, 0), COALESCE(c, d, 0) FROM t"),
-            [("COALESCE", "c, d"), ("IFNULL", "a"), ("NVL", "b")],
-        )
-
-        bundle = load_bundle()
-        violations, _ = check_sql_redlines(
-            "SELECT COUNT(*) AS cnt FROM dwd_rma_base "
-            "WHERE dt = (SELECT MAX(dt) FROM dwd_rma_base) AND NOT (status IN (1, 5))",
-            joins=bundle["joins"],
-            tables=bundle["tables"],
-        )
-        self.assertEqual(violations, [])
+    def test_lightweight_risk_check(self):
+        for sql in ("SELECT 'unclosed", "SELECT 1 /*", "WITH x AS (SELECT 1)", "SELECT (1"):
+            self.assertEqual(check_sql_redlines(sql)[0], "unknown")
+        for sql in ("SELECT 1; DROP TABLE t", "WITH x AS (SELECT 1) DELETE FROM t", "SELECT 1 INTO OUTFILE 'a'"):
+            self.assertEqual(check_sql_redlines(sql)[0], "risk")
+        for sql in ("SELECT 'DELETE;'", "SELECT 1 -- DROP", "SELECT AVG(COALESCE(audit_time, 0)) FROM t"):
+            self.assertEqual(check_sql_redlines(sql)[0], "pass")
 
 
 if __name__ == "__main__":

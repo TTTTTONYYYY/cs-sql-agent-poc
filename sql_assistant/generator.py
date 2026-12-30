@@ -1,5 +1,5 @@
-"""Single-pass SQL code generator with ambiguity clarification and static redline alerts."""
-from datetime import date, datetime
+"""SQL draft protocol and CLI conversation handling."""
+from datetime import datetime
 from pathlib import Path
 
 from .llm import parse_json_object
@@ -48,12 +48,14 @@ def format_unsupported(payload):
 
 def save_sql_draft(question, result, output_path=None, drafts_dir=None):
     """Save generated SQL alongside explanation and checklist as a reviewable .sql draft file."""
+    if result.get("status") != "ok" or check_sql_redlines(result.get("sql", ""))[0] != "pass":
+        raise ValueError("只能保存已通过风险检查的 SQL 草稿。")
     if output_path and output_path != "auto":
         target = Path(output_path)
     else:
         folder = Path(drafts_dir) if drafts_dir else ROOT / "drafts"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        qtype = result.get("query_type", "metric")
+        qtype = "detail" if result.get("query_type") == "detail" else "metric"
         target = folder / f"{stamp}_{qtype}.sql"
 
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -71,21 +73,8 @@ def save_sql_draft(question, result, output_path=None, drafts_dir=None):
         lines.append("-- 人工复核清单:")
         for idx, item in enumerate(result["review_checklist"], 1):
             lines.append(f"--   {idx}. {item}")
-    if result.get("repair_rounds"):
-        initial_alerts = result.get("initial_redline_alerts") or []
-        if not result.get("redline_alerts"):
-            lines.append(
-                f"-- 自动复检修复: 首次草稿触发 {len(initial_alerts)} 项红线，已自动返工 {result['repair_rounds']} 次并通过复检"
-            )
-        else:
-            lines.append(
-                f"-- 自动复检修复: 已自动返工 {result['repair_rounds']} 次，仍有红线待人工复核"
-            )
-    if result.get("redline_alerts"):
-        lines.append("-- 红线风险提示（执行前请务必人工排查）:")
-        for alert in result["redline_alerts"]:
-            lines.append(f"--   ! {alert}")
     lines.append("")
+    lines = [line.replace("\r", " ").replace("\n", " ") for line in lines]
     lines.append(result["sql"].rstrip())
     lines.append("")
 
@@ -119,8 +108,8 @@ def parse_model_status(raw_reply):
         raise ValueError(f"模型返回非预期状态 status={status!r}")
     sql = str(payload.get("sql") or "").strip()
     rule_summary = str(payload.get("rule_summary") or "").strip()
-    if not sql or not rule_summary:
-        raise ValueError("模型返回的 ok 结果缺少 sql 或 rule_summary。")
+    if not rule_summary:
+        raise ValueError("模型返回的 ok 结果缺少 rule_summary。")
     checklist = payload.get("review_checklist")
     if not isinstance(checklist, list):
         checklist = []
@@ -138,105 +127,67 @@ def parse_model_status(raw_reply):
     }
 
 
-def finalize_ok_outcome(parsed, bundle, question=""):
-    """Attach redline alerts and metric definitions after the model returned SQL."""
-    redline_alerts, warnings = check_sql_redlines(
-        parsed["sql"],
-        joins=bundle["joins"],
-        tables=bundle["tables"],
-    )
-    return {
-        "status": "ok",
-        "query_type": parsed.get("query_type") or "metric",
-        "tables_used": list(parsed.get("tables_used") or []),
-        "metrics": resolve_metrics(parsed, bundle, question),
-        "rule_summary": parsed.get("rule_summary") or "",
-        "review_checklist": list(parsed.get("review_checklist") or []),
-        "sql": parsed["sql"],
-        "redline_alerts": redline_alerts,
-        "warnings": warnings,
-    }
+def finalize_ok_outcome(parsed, bundle):
+    result = dict(parsed)
+    ids = result.pop("metrics_used")
+    by_id = {item["id"].casefold(): item for item in bundle["metrics"]}
+    result["metrics"] = [
+        _public_metric(by_id[key], bundle)
+        for key in dict.fromkeys(item.casefold() for item in ids)
+        if key in by_id
+    ]
+    return result
 
 
-def generate_sql(
-    question,
-    today=None,
-    clarify_fn=input,
-    bundle=None,
-    complete_fn=None,
-    *,
-    engine="workflow",
-    agent_complete_fn=None,
-    max_repair_rounds=None,
-    max_tool_rounds=6,
-    force_route=False,
-    max_tables=6,
-    trace_store=None,
-):
-    """Generate review-ready SQL. LangGraph owns clarify / refuse / redline / repair branches."""
-    from .graph import invoke_sql_graph
+class ClarificationRequired(Exception):
+    def __init__(self, outcome):
+        self.payload = outcome
+        super().__init__(outcome["clarify_question"])
 
-    current_bundle = bundle or load_bundle()
-    ref_date = today or date.today()
-    final = invoke_sql_graph(
-        {"mode": "cli", "incoming_text": question},
-        bundle=current_bundle,
-        today=ref_date,
-        engine=engine,
-        complete_fn=complete_fn,
-        agent_complete_fn=agent_complete_fn,
-        clarify_fn=clarify_fn,
-        max_repair_rounds=max_repair_rounds,
-        max_tool_rounds=max_tool_rounds,
-        force_route=force_route,
-        max_tables=max_tables,
-        trace_store=trace_store,
-    )
-    terminal = final.get("terminal")
-    if terminal == "unsupported":
-        raise UnsupportedRequest(final.get("outcome") or {})
-    if terminal == "limit":
-        raise RuntimeError(final.get("error_message") or "经多轮澄清仍存在歧义")
-    if terminal != "ok":
-        raise RuntimeError("生成流程未完成")
-    outcome = dict(final.get("outcome") or {})
-    outcome["engine"] = final.get("engine") or engine
-    outcome["clarification_rounds"] = int(final.get("clarify_rounds") or 0)
-    outcome["llm_calls"] = int(final.get("llm_calls") or 0)
-    outcome["latency_ms"] = int(final.get("latency_ms") or 0)
-    outcome["total_tokens"] = int(final.get("total_tokens") or 0)
-    outcome["tool_rounds"] = int(final.get("tool_rounds") or 0)
-    outcome["tool_calls_count"] = int(final.get("tool_calls_count") or 0)
-    outcome["tool_trace"] = list(final.get("tool_trace") or [])
+
+class BlockedDraft(RuntimeError):
+    def __init__(self, outcome):
+        self.payload = outcome
+        super().__init__(f"已暂停交付 SQL。{outcome['reason']}，请人工复核需求。")
+
+
+def generate_sql(question, today=None, clarify_fn=input, bundle=None, complete_fn=None, *,
+                 max_tool_rounds=6, trace_store=None, conversation=None):
+    """Resume a new graph invocation after each CLI answer."""
+    from .graph import COUNTERS, invoke_sql_graph
+
+    bundle = bundle or load_bundle()
+    state = {"mode": "cli", "incoming_text": question}
+    if conversation is not None:
+        state.update(conversation)
+    totals = dict.fromkeys(COUNTERS, 0)
+    trace = []
+    tables = []
+    while True:
+        final = invoke_sql_graph(state, bundle=bundle, today=today, complete_fn=complete_fn,
+                                 max_tool_rounds=max_tool_rounds, trace_store=trace_store)
+        outcome = final["outcome"]
+        for key in COUNTERS:
+            totals[key] += outcome[key]
+        trace.extend(outcome["tool_trace"])
+        tables.extend(outcome["inspected_tables"])
+        outcome.update(totals, tool_trace=trace, inspected_tables=list(dict.fromkeys(tables)))
+        if conversation is not None:
+            conversation.clear()
+            conversation["turns"] = final["turns"]
+        if final["terminal"] != "ask":
+            break
+        if clarify_fn is None:
+            raise ClarificationRequired(outcome)
+        answer = clarify_fn(final["reply_text"] + "\n> ")
+        state = {**final, "mode": "cli", "incoming_text": answer}
+    if final["terminal"] == "unsupported":
+        raise UnsupportedRequest(outcome)
+    if final["terminal"] == "blocked":
+        raise BlockedDraft(outcome)
+    if final["terminal"] != "ok":
+        raise RuntimeError(final["reply_text"])
     return outcome
-
-
-def resolve_metrics(payload, bundle, question=""):
-    """Attach official metric definitions, including updated_at when metadata has it."""
-    metrics = bundle.get("metrics") or []
-    by_id = {item["id"]: item for item in metrics if item.get("id")}
-    chosen = []
-    seen = set()
-    for metric_id in _string_list(payload.get("metrics_used")):
-        item = by_id.get(metric_id)
-        if item and metric_id not in seen:
-            chosen.append(item)
-            seen.add(metric_id)
-    text = "\n".join(
-        [
-            question or "",
-            str(payload.get("rule_summary") or ""),
-        ]
-    )
-    for item in metrics:
-        metric_id = item.get("id")
-        name = item.get("name") or ""
-        if not metric_id or metric_id in seen or not name:
-            continue
-        if name in text:
-            chosen.append(item)
-            seen.add(metric_id)
-    return [_public_metric(item, bundle) for item in chosen]
 
 
 def _public_metric(item, bundle):

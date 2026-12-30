@@ -82,7 +82,7 @@ def serve(app_id, app_secret, handler):
             "sender_type": "user",
             "choice": parsed_action.get("choice", "") if parsed_action.get("kind") == "choice" else "",
             "feedback": parsed_action.get("rating", "") if parsed_action.get("kind") == "feedback" else "",
-            "trace_id": parsed_action.get("trace_id", "") if parsed_action.get("kind") == "feedback" else "",
+            "trace_id": parsed_action.get("trace_id", ""),
             "message_id": context.open_message_id if context else "",
         }
         threading.Thread(target=deliver, args=(event,), daemon=True).start()

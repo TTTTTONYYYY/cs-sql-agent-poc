@@ -29,7 +29,6 @@ class BotHandler:
         complete_fn=None,
         feedback_store=None,
         trace_store=None,
-        max_repair_rounds=1,
     ):
         self.bundle = bundle or load_bundle()
         self.today = today or date.today()
@@ -37,16 +36,15 @@ class BotHandler:
         self.complete_fn = complete_fn
         self.feedback_store = feedback_store if feedback_store is not None else FeedbackStore()
         self.trace_store = trace_store
-        self.max_repair_rounds = max(0, int(max_repair_rounds))
         self._lock = threading.Lock()
 
     def handle_text(self, session_key, text, message_id=None):
         with self._lock:
             return self._handle_text(session_key, text, message_id)
 
-    def handle_choice(self, session_key, choice, message_id=None):
+    def handle_choice(self, session_key, choice, message_id=None, trace_id=""):
         with self._lock:
-            return self._handle_choice(session_key, choice, message_id)
+            return self._handle_choice(session_key, choice, message_id, trace_id)
 
     def handle_feedback(self, session_key, rating, trace_id="", message_id=None):
         with self._lock:
@@ -79,15 +77,18 @@ class BotHandler:
             )
             session.awaiting_feedback_trace_id = ""
             self.store.save(session)
-            return Outgoing("feedback", f"已记录你对 `{target_trace}` 的修正说明，后续可用于评测与范例沉淀。")
+            return Outgoing("feedback", f"已记录你对 `{target_trace}` 的修正说明，后续可用于人工评测。")
 
         session.awaiting_feedback_trace_id = ""
         return self._run(session, text, "text")
 
-    def _handle_choice(self, session_key, choice, message_id=None):
+    def _handle_choice(self, session_key, choice, message_id=None, trace_id=""):
         session = self.store.get(session_key)
         if self._seen(session, message_id):
             return Outgoing("skip", "", skip=True)
+        if not session.pending_clarify or (trace_id and trace_id != session.pending_trace_id):
+            self.store.save(session)
+            return Outgoing("error", "此选项已过期，请回复最新问题。")
         choice = (choice or "").strip()
         if not choice:
             self.store.save(session)
@@ -103,14 +104,16 @@ class BotHandler:
             return Outgoing("skip", "", skip=True)
 
         tid = (trace_id or session.last_trace_id or "").strip()
+        if not tid or tid != session.last_trace_id:
+            self.store.save(session)
+            return Outgoing("error", "请在最新结果卡片上反馈。")
         self.feedback_store.record(
             tid,
             norm_rating,
             session_key=session.key,
-            question=session.last_question,
+            question=session.last_result_question or session.last_question,
             sql=session.last_sql,
             rule_summary=session.last_rule_summary,
-            redline_alerts=session.last_redline_alerts,
         )
         if norm_rating == "up":
             session.awaiting_feedback_trace_id = ""
@@ -132,6 +135,7 @@ class BotHandler:
                     "incoming_text": text,
                     "incoming_kind": incoming_kind,
                     "turns": [dict(item) for item in session.turns],
+                    "as_of": session.as_of,
                     "pending_clarify": session.pending_clarify,
                     "clarify_rounds": session.clarify_rounds,
                     "last_sql": session.last_sql,
@@ -140,7 +144,6 @@ class BotHandler:
                 bundle=self.bundle,
                 today=self.today,
                 complete_fn=self.complete_fn,
-                max_repair_rounds=self.max_repair_rounds,
                 trace_store=self.trace_store,
             )
         except (ValueError, RuntimeError, OSError) as exc:
@@ -148,15 +151,17 @@ class BotHandler:
             return Outgoing("error", f"这次没有生成结果：{exc}")
 
         session.turns = list(final.get("turns") or [])
+        session.as_of = final["as_of"]
+        session.pending_trace_id = final["trace_id"] if final["pending_clarify"] else ""
         session.pending_clarify = bool(final.get("pending_clarify"))
         session.clarify_rounds = int(final.get("clarify_rounds") or 0)
-        session.last_sql = final.get("last_sql") or ""
         session.last_question = final.get("last_question") or ""
         outcome = final.get("outcome") or {}
         if final.get("terminal") == "ok":
+            session.last_sql = final["last_sql"]
+            session.last_result_question = session.last_question
             session.last_trace_id = outcome.get("trace_id") or final.get("trace_id") or ""
             session.last_rule_summary = outcome.get("rule_summary") or ""
-            session.last_redline_alerts = list(outcome.get("redline_alerts") or [])
         self.store.save(session)
         return _outgoing(final)
 
@@ -193,8 +198,10 @@ def _outgoing(final):
         return Outgoing(
             "clarify",
             text,
-            clarify_card(outcome.get("clarify_question") or "", outcome.get("clarify_options") or []),
+            clarify_card(outcome["clarify_question"], outcome["clarify_options"], final["trace_id"]),
         )
+    if terminal == "blocked":
+        return Outgoing("blocked", text)
     if terminal == "unsupported":
         return Outgoing("unsupported", text, refusal_card(text))
     return Outgoing("error", text or final.get("error_message") or "这次没有生成结果。")

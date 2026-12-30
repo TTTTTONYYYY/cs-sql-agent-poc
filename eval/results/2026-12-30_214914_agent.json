@@ -1,0 +1,1055 @@
+{
+  "model": "deepseek-chat",
+  "base_url": "https://api.deepseek.com/v1",
+  "as_of": "2026-12-06",
+  "run_date": "2026-12-30",
+  "started_at": "2026-12-30T21:49:14",
+  "config": {
+    "max_tool_rounds": 6
+  },
+  "summary": {
+    "sql_passed": 11,
+    "sql_total": 14,
+    "sql_accuracy": 0.7857142857142857,
+    "followup_passed": 1,
+    "followup_total": 3,
+    "followup_accuracy": 0.3333333333333333,
+    "clarify_passed": 2,
+    "clarify_total": 3,
+    "clarify_accuracy": 0.6666666666666666,
+    "refusal_passed": 3,
+    "refusal_total": 3,
+    "refusal_accuracy": 1.0,
+    "multi_table_passed": 3,
+    "multi_table_total": 5,
+    "multi_table_accuracy": 0.6,
+    "table_recall": 0.9642857142857143,
+    "blocked_count": 0,
+    "avg_llm_calls": 2.3043478260869565,
+    "avg_tool_calls": 2.260869565217391,
+    "avg_latency_ms": 2723.695652173913,
+    "total_tokens": 155265
+  },
+  "cases": [
+    {
+      "id": "S01",
+      "category": "sql",
+      "question": "上个月各区域的 IM 解决率是多少？",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n         / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate,\n       SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END) AS valid_session_cnt\nFROM dwd_im_session\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\n  AND user_msg_cnt > 0\nGROUP BY region",
+      "gold_sql": "-- 上个月 = 2026-11-01 <= dt < 2026-12-01；分母只计有效会话\nSELECT\n    region,\n    SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\nFROM dwd_im_session\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 至 2026-12-01（左闭右开）的智能 IM 解决率，按 region 分组；仅统计 user_msg_cnt > 0 的有效对话，解决率 = 未转人工会话数 / 有效对话数。",
+      "tags": [
+        "relative_time"
+      ],
+      "expected_tables": [
+        "dwd_im_session"
+      ],
+      "actual_tables": [
+        "dwd_im_session"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_im_session"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"im_solve_rate\"}",
+          "result_chars": 360
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\"]}",
+          "result_chars": 1085
+        }
+      ],
+      "latency_ms": 1934,
+      "total_tokens": 4626
+    },
+    {
+      "id": "S02",
+      "category": "sql",
+      "question": "帮我查一下 2026 年 11 月国内和海外智能工单的分流率和 AI 解决率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       COUNT(*) AS ticket_cnt,\n       SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) AS ai_routed_cnt,\n       SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) AS ai_solved_cnt,\n       SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS ticket_ai_route_rate,\n       SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0) AS ticket_ai_solve_rate\nFROM dwd_ticket_base\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\n  AND create_role = 'user'\n  AND scenario <> 'bad_review'\nGROUP BY region\nORDER BY region",
+      "gold_sql": "-- 用户创建、非差评专项；分流率分母含 NO_AI，解决率分母只含分流给 AI 的工单\nSELECT\n    region,\n    SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(COUNT(*), 0) AS route_rate,\n    SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0) AS ai_solve_rate\nFROM dwd_ticket_base\nWHERE create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND dt >= '2026-11-01'\n  AND dt < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ dt < 2026-12-01 创建的智能工单，按 region（CN=国内、OVERSEAS=海外）分组；仅统计 create_role='user' 且 scenario<>'bad_review' 的用户自主创建非差评专项工单。分流率=ai_status 属于 AI_ROUTED/AI_HANDOFF/AI_SOLVED 的工单数 / 全部符合条件的工单数；AI 解决率=ai_status='AI_SOLVED' 的工单数 / 分流给 AI 的工单数（分母排除 NO_AI 与 NULL）。",
+      "tags": [
+        "metric"
+      ],
+      "expected_tables": [
+        "dwd_ticket_base"
+      ],
+      "actual_tables": [
+        "dwd_ticket_base"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_ticket_base"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"ticket_ai_route_rate\"}",
+          "result_chars": 345
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"ticket_ai_solve_rate\"}",
+          "result_chars": 471
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_base\"]}",
+          "result_chars": 1900
+        }
+      ],
+      "latency_ms": 2519,
+      "total_tokens": 5552
+    },
+    {
+      "id": "S03",
+      "category": "sql",
+      "question": "统计 2026 年 11 月智能工单的好评率，按国内和海外分开看",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       COUNT(*) AS eval_ticket_cnt,\n       SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) AS good_eval_cnt,\n       SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS ticket_ai_csat_rate\nFROM dwd_ticket_base\nWHERE eval_date >= '2026-11-01'\n  AND eval_date < '2026-12-01'\n  AND create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status = 'AI_SOLVED'\n  AND csat_score BETWEEN 1 AND 5\nGROUP BY region\nORDER BY region",
+      "gold_sql": "-- 好评率按评价提交日 eval_date，而不是工单创建日 dt\nSELECT\n    region,\n    SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(COUNT(*), 0) AS ai_csat_rate\nFROM dwd_ticket_base\nWHERE create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status = 'AI_SOLVED'\n  AND csat_score BETWEEN 1 AND 5\n  AND eval_date >= '2026-11-01'\n  AND eval_date < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ eval_date < 2026-12-01 的智能工单 AI 好评率，按 region（CN=国内、OVERSEAS=海外）分组；口径为 create_role='user'、scenario<>'bad_review'、ai_status='AI_SOLVED'、csat_score BETWEEN 1 AND 5，好评率 = csat_score IN (4,5) 的工单数 / 已评价工单数；时间轴按评价提交日期 eval_date，不按工单创建日期 dt。",
+      "tags": [
+        "date_axis"
+      ],
+      "expected_tables": [
+        "dwd_ticket_base"
+      ],
+      "actual_tables": [
+        "dwd_ticket_base"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_ticket_base"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"ticket_ai_csat_rate\"}",
+          "result_chars": 415
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_base\"]}",
+          "result_chars": 1900
+        }
+      ],
+      "latency_ms": 2567,
+      "total_tokens": 5179
+    },
+    {
+      "id": "S04",
+      "category": "sql",
+      "question": "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额",
+      "passed": false,
+      "failure_reason": "结果不一致",
+      "generated_sql": "WITH o AS (\n    SELECT\n        apply_id,\n        refund_amount,\n        refund_time,\n        refund_failed,\n        ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) AS rn\n    FROM dwd_return_order\n),\no_latest AS (\n    SELECT apply_id, refund_amount, refund_time, refund_failed\n    FROM o\n    WHERE rn = 1\n),\napply_agg AS (\n    SELECT\n        region,\n        COUNT(CASE WHEN audit_time IS NOT NULL AND status IN (2,3,4,5,6,7,8) THEN 1 END) AS audit_base_cnt,\n        SUM(CASE WHEN audit_time IS NOT NULL AND status IN (2,3,4,5,6,7,8) AND status <> 3 THEN 1 ELSE 0 END) AS audit_pass_cnt,\n        SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 THEN 1 ELSE 0 END) AS ship_base_cnt,\n        SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 AND status IN (4,5,6,7,8,9) THEN 1 ELSE 0 END) AS ship_cnt\n    FROM dwd_return_apply\n    WHERE delete_flag = 0\n      AND apply_time >= '2026-11-01 00:00:00'\n      AND apply_time <  '2026-12-01 00:00:00'\n    GROUP BY region\n),\nrefund_agg AS (\n    SELECT\n        a.region,\n        SUM(o.refund_amount) AS total_refund_amount\n    FROM dwd_return_apply a\n    LEFT JOIN o_latest o\n        ON a.apply_id = o.apply_id\n    WHERE a.delete_flag = 0\n      AND o.refund_failed = 0\n      AND o.refund_time IS NOT NULL\n      AND o.refund_time >= '2026-11-01 00:00:00'\n      AND o.refund_time <  '2026-12-01 00:00:00'\n    GROUP BY a.region\n)\nSELECT\n    COALESCE(ap.region, rf.region) AS region,\n    ap.audit_base_cnt,\n    ap.audit_pass_cnt,\n    CASE WHEN ap.audit_base_cnt > 0 THEN ap.audit_pass_cnt * 1.0 / ap.audit_base_cnt END AS return_audit_pass_rate,\n    ap.ship_base_cnt,\n    ap.ship_cnt,\n    CASE WHEN ap.ship_base_cnt > 0 THEN ap.ship_cnt * 1.0 / ap.ship_base_cnt END AS return_customer_ship_rate,\n    rf.total_refund_amount\nFROM apply_agg ap\nFULL OUTER JOIN refund_agg rf\n    ON ap.region = rf.region\nORDER BY region",
+      "gold_sql": "-- 1:N 去重后再汇总退款，漏斗分母按审核通过单而不是全部申请\nWITH latest_order AS (\n    SELECT\n        apply_id,\n        refund_amount,\n        refund_time,\n        refund_failed,\n        ROW_NUMBER() OVER (PARTITION BY apply_id ORDER BY created_at DESC, return_order_id DESC) AS rn\n    FROM dwd_return_order\n)\nSELECT\n    a.region,\n    SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,\n    SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (4, 5, 6, 7, 8, 9) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate,\n    SUM(CASE WHEN o.refund_failed = 0 AND o.refund_time IS NOT NULL THEN o.refund_amount ELSE 0 END) AS total_refund_amount\nFROM dwd_return_apply a\nLEFT JOIN latest_order o\n    ON a.apply_id = o.apply_id AND o.rn = 1\nWHERE a.delete_flag = 0\n  AND a.apply_time >= '2026-11-01'\n  AND a.apply_time < '2026-12-01'\nGROUP BY a.region\n",
+      "detail": "标准结果 ['region', 'audit_pass_rate', 'customer_ship_rate', 'total_refund_amount']: [('CN', 0.666667, 0.5, 70), ('OVERSEAS', 0.5, 1, 0)]\n生成结果 ['region', 'audit_base_cnt', 'audit_pass_cnt', 'return_audit_pass_rate', 'ship_base_cnt', 'ship_cnt', 'return_customer_ship_rate', 'total_refund_amount']: [('CN', 3, 2, 0.666667, 2, 1, 0.5, 70), ('OVERSEAS', 2, 1, 0.5, 1, 1, 1, None)]",
+      "clarify_question": "",
+      "rule_summary": "按 region 分组统计 2026-11-01 ≤ apply_time < 2026-12-01 的退货申请：审核通过率分母为已审核且状态在(2,3,4,5,6,7,8)的有效单，分子为 status<>3；客户寄回率分母为审核通过单(status<>3 且 audit_time 非空)，分子为 status IN (4,5,6,7,8,9)；总退款金额按 refund_time 落在 2026-11 区间统计，先对 dwd_return_order 按 apply_id 取最新一条(created_at DESC, return_order_id DESC)再 LEFT JOIN，限定 refund_failed=0 且 refund_time 非空，金额为统一记账币种。",
+      "tags": [
+        "funnel",
+        "one_to_n"
+      ],
+      "expected_tables": [
+        "dwd_return_apply",
+        "dwd_return_order"
+      ],
+      "actual_tables": [
+        "dwd_return_apply",
+        "dwd_return_order"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_return_apply",
+        "dwd_return_order"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货审核通过率\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货客户寄回率\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货总退款金额\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\", \"dwd_return_order\"]}",
+          "result_chars": 2762
+        }
+      ],
+      "latency_ms": 3686,
+      "total_tokens": 9209
+    },
+    {
+      "id": "S05",
+      "category": "sql",
+      "question": "我要分析上个月已审核退货申请的平均审核耗时（小时），按区域统计",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       COUNT(1) AS audited_apply_cnt,\n       AVG((UNIX_TIMESTAMP(audit_time) - UNIX_TIMESTAMP(apply_time)) / 3600.0) AS avg_audit_hours\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time IS NOT NULL\n  AND audit_time IS NOT NULL\n  AND apply_time >= '2026-11-01 00:00:00'\n  AND apply_time < '2026-12-01 00:00:00'\nGROUP BY region",
+      "gold_sql": "-- 上个月已审核申请的平均审核耗时，空审核时间不填 0\nSELECT\n    region,\n    AVG((UNIX_TIMESTAMP(audit_time) - UNIX_TIMESTAMP(apply_time)) / 3600.0) AS avg_audit_hours\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time IS NOT NULL\n  AND audit_time IS NOT NULL\n  AND apply_time >= '2026-11-01'\n  AND apply_time < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计上个月（2026-11-01 ≤ apply_time < 2026-12-01）已审核的退货申请，按 region 分组计算平均审核耗时（小时）：AVG((UNIX_TIMESTAMP(audit_time)-UNIX_TIMESTAMP(apply_time))/3600.0)；过滤 delete_flag=0 且 apply_time、audit_time 均非空，不对空时间戳填 0。",
+      "tags": [
+        "relative_time",
+        "duration"
+      ],
+      "expected_tables": [
+        "dwd_return_apply"
+      ],
+      "actual_tables": [
+        "dwd_return_apply"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_return_apply"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"return_avg_audit_hours\"}",
+          "result_chars": 351
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\"]}",
+          "result_chars": 1939
+        }
+      ],
+      "latency_ms": 2195,
+      "total_tokens": 5054
+    },
+    {
+      "id": "S06",
+      "category": "sql",
+      "question": "帮我导出一份 2026 年 11 月海外退换货 RMA 明细宽表，包含每单总耗时、首任务耗时和是否五日净闭环标记",
+      "passed": false,
+      "failure_reason": "结果不一致",
+      "generated_sql": "WITH first_task AS (\n    SELECT\n        rma_id,\n        task_id,\n        sort,\n        task_duration_sec\n    FROM (\n        SELECT\n            rma_id,\n            task_id,\n            sort,\n            task_duration_sec,\n            ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) AS rn\n        FROM dwd_rma_task\n    ) t\n    WHERE rn = 1\n)\nSELECT\n    b.rma_id,\n    b.region,\n    b.biz_type,\n    b.status,\n    b.submit_time,\n    b.first_response_time,\n    b.complete_time,\n    b.total_handle_sec,\n    ft.task_id        AS first_task_id,\n    ft.sort           AS first_task_sort,\n    ft.task_duration_sec AS first_task_duration_sec,\n    CASE\n        WHEN b.status = 3\n         AND b.total_handle_sec IS NOT NULL\n         AND (b.total_handle_sec - COALESCE(ft.task_duration_sec, 0)) <= 432000\n        THEN 1 ELSE 0\n    END AS is_5d_net_closed\nFROM dwd_rma_base b\nLEFT JOIN first_task ft\n    ON b.rma_id = ft.rma_id\nWHERE b.dt = (SELECT MAX(dt) FROM dwd_rma_base)\n  AND b.region = 'OVERSEAS'\n  AND b.biz_type = 'return_exchange'\n  AND b.status NOT IN (1, 5)\n  AND b.submit_time >= '2026-11-01 00:00:00'\n  AND b.submit_time <  '2026-12-01 00:00:00'\nORDER BY b.submit_time, b.rma_id",
+      "gold_sql": "-- 最新快照分区用 MAX(dt)，首任务按 sort 取第一条\nWITH first_task AS (\n    SELECT\n        rma_id,\n        task_duration_sec,\n        ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) AS rn\n    FROM dwd_rma_task\n)\nSELECT\n    b.rma_id,\n    b.total_handle_sec,\n    t.task_duration_sec AS first_task_sec,\n    CASE\n        WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000 THEN 1\n        ELSE 0\n    END AS is_5d_net_closed\nFROM dwd_rma_base b\nLEFT JOIN first_task t\n    ON b.rma_id = t.rma_id AND t.rn = 1\nWHERE b.dt = (SELECT MAX(dt) FROM dwd_rma_base)\n  AND b.status NOT IN (1, 5)\n  AND b.region = 'OVERSEAS'\n  AND b.biz_type = 'return_exchange'\n  AND b.submit_time >= '2026-11-01'\n  AND b.submit_time < '2026-12-01'\n",
+      "detail": "标准结果 ['rma_id', 'total_handle_sec', 'first_task_sec', 'is_5d_net_closed']: [('r1', 500000, 80000, 1), ('r2', None, 1000, 0)]\n生成结果 ['rma_id', 'region', 'biz_type', 'status', 'submit_time', 'first_response_time', 'complete_time', 'total_handle_sec', 'first_task_id', 'first_task_sort', 'first_task_duration_sec', 'is_5d_net_closed']: [('r1', 'OVERSEAS', 'return_exchange', 3, '2026-11-02 00:00:00', '2026-11-02 06:00:00', '2026-11-10 00:00:00', 500000, 'k1', 1, 80000, 1), ('r2', 'OVERSEAS', 'return_exchange', 2, '2026-11-05 00:00:00', None, None, None, 'k3', 1, 1000, 0)]",
+      "clarify_question": "",
+      "rule_summary": "取 dwd_rma_base 最新 T-1 快照分区（dt = MAX(dt)），筛选 region='OVERSEAS'、biz_type='return_exchange'、status NOT IN (1,5)，提交时间落在 2026-11-01 ≤ submit_time < 2026-12-01（左闭右开）。dwd_rma_task 先按 rma_id 分组、sort ASC 取 ROW_NUMBER()=1 的首任务后再 LEFT JOIN，避免 1:N 导致明细行膨胀。输出每单总耗时 total_handle_sec（未闭环为 NULL，不填 0）、首任务耗时 task_duration_sec、以及是否五日净闭环标记（status=3 且 total_handle_sec - COALESCE(task_duration_sec,0) <= 432000）。",
+      "tags": [
+        "dataset",
+        "snapshot"
+      ],
+      "expected_tables": [
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "actual_tables": [
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_rma_base\", \"dwd_rma_task\"]}",
+          "result_chars": 2368
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"RMA 五日净闭环率\"}",
+          "result_chars": 1179
+        }
+      ],
+      "latency_ms": 3335,
+      "total_tokens": 6284
+    },
+    {
+      "id": "S07",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域未关闭工单的催单平均公开响应时长",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH rem AS (\n    SELECT reminder_id, ticket_id, region, reminder_time\n    FROM dwd_reminder_record\n    WHERE reminder_time >= '2026-11-01 00:00:00'\n      AND reminder_time <  '2026-12-01 00:00:00'\n      AND ticket_status <> 'Closed'\n),\nreply_ranked AS (\n    SELECT rem.reminder_id,\n           rem.region,\n           r.reply_time,\n           ROW_NUMBER() OVER (PARTITION BY rem.reminder_id ORDER BY r.reply_time ASC) AS rn\n    FROM rem\n    JOIN dwd_ticket_reply r\n      ON r.ticket_id = rem.ticket_id\n     AND r.is_private = 0\n     AND r.sender_role IN ('ai_agent', 'human_agent')\n     AND r.reply_time >= rem.reminder_time\n),\nresp AS (\n    SELECT rem.reminder_id,\n           rem.region,\n           (UNIX_TIMESTAMP(rr.reply_time) - UNIX_TIMESTAMP(rem.reminder_time)) / 3600.0 AS response_hours\n    FROM rem\n    LEFT JOIN reply_ranked rr\n      ON rr.reminder_id = rem.reminder_id\n     AND rr.rn = 1\n)\nSELECT region,\n       COUNT(*) AS reminder_cnt,\n       COUNT(response_hours) AS responded_cnt,\n       AVG(response_hours) AS avg_public_response_hours\nFROM resp\nGROUP BY region\nORDER BY region",
+      "gold_sql": "-- 催单后最早一条公开回复；已关闭工单不纳入\nWITH ranked AS (\n    SELECT\n        rem.region,\n        (UNIX_TIMESTAMP(r.reply_time) - UNIX_TIMESTAMP(rem.reminder_time)) / 3600.0 AS resp_hours,\n        ROW_NUMBER() OVER (PARTITION BY rem.reminder_id ORDER BY r.reply_time ASC) AS rn\n    FROM dwd_reminder_record rem\n    LEFT JOIN dwd_ticket_reply r\n        ON rem.ticket_id = r.ticket_id\n       AND r.is_private = 0\n       AND r.sender_role IN ('ai_agent', 'human_agent')\n       AND r.reply_time >= rem.reminder_time\n    WHERE rem.ticket_status <> 'Closed'\n      AND rem.reminder_time >= '2026-11-01'\n      AND rem.reminder_time < '2026-12-01'\n)\nSELECT\n    region,\n    AVG(resp_hours) AS avg_response_hours\nFROM ranked\nWHERE rn = 1\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ reminder_time < 2026-12-01 的催单事件，按催单表 region 分组；仅纳入 ticket_status <> 'Closed' 的催单；对每次催单按 reminder_id 取催单时间之后（reply_time >= reminder_time）最早一条对外公开回复（is_private = 0 且 sender_role IN ('ai_agent','human_agent')），响应时长 = (reply_time - reminder_time)/3600 小时；无公开回复的催单保留 NULL 不参与 AVG，不填 0。",
+      "tags": [
+        "one_to_n",
+        "duration"
+      ],
+      "expected_tables": [
+        "dwd_reminder_record",
+        "dwd_ticket_reply"
+      ],
+      "actual_tables": [
+        "dwd_reminder_record"
+      ],
+      "table_recall": 0.5,
+      "inspected_tables": [
+        "dwd_reminder_record",
+        "dwd_ticket_base",
+        "dwd_ticket_reply"
+      ],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"催单平均公开响应时长\"}",
+          "result_chars": 1916
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_reminder_record\", \"dwd_ticket_base\"]}",
+          "result_chars": 3064
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_reply\"]}",
+          "result_chars": 1706
+        }
+      ],
+      "latency_ms": 3977,
+      "total_tokens": 11653
+    },
+    {
+      "id": "S08",
+      "category": "sql",
+      "question": "统计 2026 年 11 月 AI 客服与人工客服对外公开回复量占比",
+      "passed": false,
+      "failure_reason": "结果不一致",
+      "generated_sql": "SELECT sender_role,\n       COUNT(*) AS reply_cnt,\n       COUNT(*) * 1.0 / NULLIF(SUM(COUNT(*)) OVER (), 0) AS reply_share\nFROM dwd_ticket_reply\nWHERE is_private = 0\n  AND sender_role IN ('ai_agent', 'human_agent')\n  AND reply_time >= '2026-11-01 00:00:00'\n  AND reply_time < '2026-12-01 00:00:00'\nGROUP BY sender_role",
+      "gold_sql": "-- 只统计对外公开的 AI / 人工回复，排除内部备注和系统通知\nSELECT\n    SUM(CASE WHEN sender_role = 'ai_agent' THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN sender_role IN ('ai_agent', 'human_agent') THEN 1 ELSE 0 END), 0) AS ai_public_reply_share,\n    SUM(CASE WHEN sender_role = 'human_agent' THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN sender_role IN ('ai_agent', 'human_agent') THEN 1 ELSE 0 END), 0) AS human_public_reply_share\nFROM dwd_ticket_reply\nWHERE is_private = 0\n  AND sender_role IN ('ai_agent', 'human_agent')\n  AND reply_time >= '2026-11-01'\n  AND reply_time < '2026-12-01'\n",
+      "detail": "标准结果 ['ai_public_reply_share', 'human_public_reply_share']: [(0.4, 0.6)]\n生成结果 ['sender_role', 'reply_cnt', 'reply_share']: [('ai_agent', 2, 0.4), ('human_agent', 3, 0.6)]",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ reply_time < 2026-12-01 的工单对外公开回复（is_private = 0），仅计入 sender_role 为 ai_agent 与 human_agent 的回复，排除 system_bot 系统自动通知；按发送方角色分别统计回复条数及各自在公开回复总量中的占比，占比口径与官方指标 ai_public_reply_share 一致（AI 占比 = AI 回复数 / (AI+人工) 回复数）。",
+      "tags": [
+        "metric"
+      ],
+      "expected_tables": [
+        "dwd_ticket_reply"
+      ],
+      "actual_tables": [
+        "dwd_ticket_reply"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_ticket_reply"
+      ],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"AI 公开回复占比\"}",
+          "result_chars": 2702
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"公开回复\"}",
+          "result_chars": 544
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_reply\"]}",
+          "result_chars": 1706
+        }
+      ],
+      "latency_ms": 2749,
+      "total_tokens": 9655
+    },
+    {
+      "id": "S09",
+      "category": "sql",
+      "question": "上周海外的 IM 请求量是多少？",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT COUNT(*) AS im_request_cnt\nFROM dwd_im_session\nWHERE dt >= '2026-11-23'\n  AND dt < '2026-11-30'\n  AND region = 'OVERSEAS'",
+      "gold_sql": "-- 上周 = 2026-11-23 <= dt < 2026-11-30；请求量包含空会话\nSELECT\n    COUNT(*) AS request_cnt\nFROM dwd_im_session\nWHERE region = 'OVERSEAS'\n  AND dt >= '2026-11-23'\n  AND dt < '2026-11-30'\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计上周（2026-11-23 ≤ dt < 2026-11-30）海外（region='OVERSEAS'）IM 请求量，即会话数 COUNT(*)。按表注意事项，请求量统计全部会话，不剔除 user_msg_cnt=0 的秒退空会话。",
+      "tags": [
+        "relative_time"
+      ],
+      "expected_tables": [
+        "dwd_im_session"
+      ],
+      "actual_tables": [
+        "dwd_im_session"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_im_session"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"IM 会话 请求量\"}",
+          "result_chars": 387
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\"]}",
+          "result_chars": 1085
+        }
+      ],
+      "latency_ms": 2000,
+      "total_tokens": 4549
+    },
+    {
+      "id": "S10",
+      "category": "sql",
+      "question": "分别统计 2026 年 11 月各区域的智能 IM 解决率和智能工单 AI 解决率，放在一张表里",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH im AS (\n    SELECT\n        region,\n        SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate,\n        SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END) AS im_valid_session_cnt\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01' AND dt < '2026-12-01'\n      AND user_msg_cnt > 0\n    GROUP BY region\n),\ntk AS (\n    SELECT\n        region,\n        SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0) AS ticket_ai_solve_rate,\n        SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) AS ticket_ai_routed_cnt\n    FROM dwd_ticket_base\n    WHERE dt >= '2026-11-01' AND dt < '2026-12-01'\n      AND create_role = 'user'\n      AND scenario <> 'bad_review'\n      AND ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED')\n    GROUP BY region\n)\nSELECT\n    COALESCE(im.region, tk.region) AS region,\n    im.im_solve_rate,\n    im.im_valid_session_cnt,\n    tk.ticket_ai_solve_rate,\n    tk.ticket_ai_routed_cnt\nFROM im\nFULL OUTER JOIN tk\n    ON im.region = tk.region\nORDER BY region",
+      "gold_sql": "-- 同名「解决率」必须分别使用 IM 有效会话口径和工单 AI 分流口径\nWITH im AS (\n    SELECT\n        region,\n        SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01'\n      AND dt < '2026-12-01'\n    GROUP BY region\n),\ntk AS (\n    SELECT\n        region,\n        SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0) AS ticket_ai_solve_rate\n    FROM dwd_ticket_base\n    WHERE create_role = 'user'\n      AND scenario <> 'bad_review'\n      AND dt >= '2026-11-01'\n      AND dt < '2026-12-01'\n    GROUP BY region\n)\nSELECT\n    im.region,\n    im.im_solve_rate,\n    tk.ticket_ai_solve_rate\nFROM im\nJOIN tk ON im.region = tk.region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "时间范围 2026-11-01 ≤ dt < 2026-12-01（按会话日期/工单创建日期分区）。智能 IM 解决率：仅统计 user_msg_cnt > 0 的有效对话，分子为未转人工会话数，分母为有效对话数。智能工单 AI 解决率：过滤 create_role='user'、scenario<>'bad_review'、ai_status IN ('AI_ROUTED','AI_HANDOFF','AI_SOLVED')，分子为 AI_SOLVED 工单数，分母为分流给 AI 的工单数。两指标各自按 region 聚合后按 region 对齐合并为一张表。",
+      "tags": [
+        "same_name_metric"
+      ],
+      "expected_tables": [
+        "dwd_im_session",
+        "dwd_ticket_base"
+      ],
+      "actual_tables": [
+        "dwd_im_session",
+        "dwd_ticket_base"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_im_session",
+        "dwd_ticket_base"
+      ],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"im_solve_rate\"}",
+          "result_chars": 360
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"ticket_ai_solve_rate\"}",
+          "result_chars": 471
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\", \"dwd_ticket_base\"]}",
+          "result_chars": 2918
+        }
+      ],
+      "latency_ms": 3800,
+      "total_tokens": 8555
+    },
+    {
+      "id": "S11",
+      "category": "sql",
+      "question": "按区域出一张 2026 年 11 月的跨业务域汇总宽表，包含智能 IM 解决率、退货审核通过率和 RMA 五日净闭环率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "WITH im AS (\n    SELECT\n        region,\n        SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01' AND dt < '2026-12-01'\n      AND user_msg_cnt > 0\n    GROUP BY region\n),\nret AS (\n    SELECT\n        region,\n        SUM(CASE WHEN status <> 3 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS return_audit_pass_rate\n    FROM dwd_return_apply\n    WHERE delete_flag = 0\n      AND audit_time IS NOT NULL\n      AND status IN (2, 3, 4, 5, 6, 7, 8)\n      AND apply_time >= '2026-11-01' AND apply_time < '2026-12-01'\n    GROUP BY region\n),\nrma_first_task AS (\n    SELECT\n        rma_id,\n        task_duration_sec\n    FROM (\n        SELECT\n            rma_id,\n            task_duration_sec,\n            ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) AS rn\n        FROM dwd_rma_task\n    ) t\n    WHERE rn = 1\n),\nrma AS (\n    SELECT\n        b.region,\n        SUM(CASE WHEN b.status = 3\n                  AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000\n                 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS rma_5d_net_close_rate\n    FROM dwd_rma_base b\n    LEFT JOIN rma_first_task t\n        ON b.rma_id = t.rma_id\n    WHERE b.dt = (SELECT MAX(dt) FROM dwd_rma_base)\n      AND b.status NOT IN (1, 5)\n      AND b.biz_type = 'return_exchange'\n      AND b.submit_time >= '2026-11-01' AND b.submit_time < '2026-12-01'\n    GROUP BY b.region\n)\nSELECT\n    COALESCE(im.region, ret.region, rma.region) AS region,\n    im.im_solve_rate,\n    ret.return_audit_pass_rate,\n    rma.rma_5d_net_close_rate\nFROM im\nFULL OUTER JOIN ret ON im.region = ret.region\nFULL OUTER JOIN rma ON COALESCE(im.region, ret.region) = rma.region\nORDER BY region",
+      "gold_sql": "-- 跨业务域宽表：IM、退货、RMA 先各自按口径聚合，再按区域拼接\nWITH im AS (\n    SELECT\n        region,\n        SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\n    FROM dwd_im_session\n    WHERE dt >= '2026-11-01'\n      AND dt < '2026-12-01'\n    GROUP BY region\n),\nret AS (\n    SELECT\n        region,\n        SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(SUM(CASE WHEN audit_time IS NOT NULL AND status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate\n    FROM dwd_return_apply\n    WHERE delete_flag = 0\n      AND apply_time >= '2026-11-01'\n      AND apply_time < '2026-12-01'\n    GROUP BY region\n),\nfirst_task AS (\n    SELECT\n        rma_id,\n        task_duration_sec,\n        ROW_NUMBER() OVER (PARTITION BY rma_id ORDER BY sort ASC) AS rn\n    FROM dwd_rma_task\n),\nrma AS (\n    SELECT\n        b.region,\n        SUM(CASE WHEN b.status = 3 AND (b.total_handle_sec - COALESCE(t.task_duration_sec, 0)) <= 432000 THEN 1 ELSE 0 END) * 1.0\n            / NULLIF(COUNT(*), 0) AS rma_5d_net_close_rate\n    FROM dwd_rma_base b\n    LEFT JOIN first_task t\n        ON b.rma_id = t.rma_id AND t.rn = 1\n    WHERE b.dt = (SELECT MAX(dt) FROM dwd_rma_base)\n      AND b.status NOT IN (1, 5)\n      AND b.biz_type = 'return_exchange'\n      AND b.submit_time >= '2026-11-01'\n      AND b.submit_time < '2026-12-01'\n    GROUP BY b.region\n),\nregions AS (\n    SELECT region FROM im\n    UNION\n    SELECT region FROM ret\n    UNION\n    SELECT region FROM rma\n)\nSELECT\n    r.region,\n    im.im_solve_rate,\n    ret.audit_pass_rate,\n    rma.rma_5d_net_close_rate\nFROM regions r\nLEFT JOIN im ON r.region = im.region\nLEFT JOIN ret ON r.region = ret.region\nLEFT JOIN rma ON r.region = rma.region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "按 region 汇总 2026-11-01 ≤ 日期 < 2026-12-01 的三个官方指标：智能 IM 解决率取 dwd_im_session.dt 分区，分母仅含 user_msg_cnt>0 的有效对话；退货审核通过率取 dwd_return_apply.apply_time，过滤 delete_flag=0、audit_time IS NOT NULL、status IN (2,3,4,5,6,7,8)，通过定义为 status<>3；RMA 五日净闭环率取 dwd_rma_base 最新快照分区（dt=MAX(dt)）并按 submit_time 落在 11 月过滤，过滤 status NOT IN (1,5) 且 biz_type='return_exchange'，dwd_rma_task 先按 rma_id 取 sort 升序首个任务再 LEFT JOIN，净时长=total_handle_sec-COALESCE(task_duration_sec,0)<=432000 且 status=3。三个域各自按 region 聚合后再用 region 全外连接对齐，避免跨域重复计数。",
+      "tags": [
+        "cross_domain"
+      ],
+      "expected_tables": [
+        "dwd_im_session",
+        "dwd_return_apply",
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "actual_tables": [
+        "dwd_im_session",
+        "dwd_return_apply",
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_im_session",
+        "dwd_return_apply",
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 4,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"im_solve_rate\"}",
+          "result_chars": 360
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"return_audit_pass_rate\"}",
+          "result_chars": 327
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"rma_5d_net_close_rate\"}",
+          "result_chars": 800
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\", \"dwd_return_apply\", \"dwd_rma_base\", \"dwd_rma_task\"]}",
+          "result_chars": 5230
+        }
+      ],
+      "latency_ms": 5122,
+      "total_tokens": 11061
+    },
+    {
+      "id": "S12",
+      "category": "sql",
+      "question": "上个月国内和海外 AI 机器人自己搞定没转人工的对话占比，按区域和渠道拆开看",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region, channel_code, COUNT(1) AS valid_session_cnt, SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) AS ai_solved_session_cnt, SUM(CASE WHEN is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(1), 0) AS im_solve_rate FROM dwd_im_session WHERE dt >= '2026-11-01' AND dt < '2026-12-01' AND user_msg_cnt > 0 GROUP BY region, channel_code ORDER BY region, channel_code",
+      "gold_sql": "-- 口语化需求映射为智能 IM 解决率，按区域与渠道拆解，分母仅计有效对话\nSELECT\n    region,\n    channel_code,\n    SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\nFROM dwd_im_session\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\nGROUP BY region, channel_code\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 至 2026-12-01（左闭右开）的智能 IM 会话，按 region（CN 国内 / OVERSEAS 海外）与 channel_code（app/web/hms）分组；分母仅含 user_msg_cnt > 0 的有效对话，分子为其中 is_transfer_human = 0（未转人工）的会话数，即 AI 机器人自行解决占比。",
+      "tags": [
+        "colloquial",
+        "relative_time"
+      ],
+      "expected_tables": [
+        "dwd_im_session"
+      ],
+      "actual_tables": [
+        "dwd_im_session"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_im_session"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"im_solve_rate\"}",
+          "result_chars": 360
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_im_session\"]}",
+          "result_chars": 1085
+        }
+      ],
+      "latency_ms": 2057,
+      "total_tokens": 4688
+    },
+    {
+      "id": "S13",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域退货仓库收货率和验收通过率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       COUNT(*) AS shipped_cnt,\n       SUM(CASE WHEN status IN (5,6,7,8,9) THEN 1 ELSE 0 END) AS received_cnt,\n       SUM(CASE WHEN status IN (5,6,7,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS return_receive_rate,\n       SUM(CASE WHEN status IN (6,8,9) THEN 1 ELSE 0 END) AS accept_pass_cnt,\n       SUM(CASE WHEN status IN (6,8,9) THEN 1 ELSE 0 END) * 1.0 / NULLIF(SUM(CASE WHEN status IN (5,6,7,8,9) THEN 1 ELSE 0 END), 0) AS return_accept_rate\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time >= '2026-11-01 00:00:00'\n  AND apply_time < '2026-12-01 00:00:00'\n  AND status IN (4,5,6,7,8,9)\nGROUP BY region\nORDER BY region",
+      "gold_sql": "-- 退货漏斗逐级分母：收货率分母为已寄出，验收通过率分母为已收货\nSELECT\n    region,\n    SUM(CASE WHEN status IN (5, 6, 7, 8, 9) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN status IN (4, 5, 6, 7, 8, 9) THEN 1 ELSE 0 END), 0) AS receive_rate,\n    SUM(CASE WHEN status IN (6, 8, 9) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN status IN (5, 6, 7, 8, 9) THEN 1 ELSE 0 END), 0) AS accept_rate\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time >= '2026-11-01'\n  AND apply_time < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ apply_time < 2026-12-01 的退货申请单（按申请时间轴），排除软删除 delete_flag=0，按 region 分组。仓库收货率分母为已寄出单量（status IN (4,5,6,7,8,9)），分子为已收货及以上（status IN (5,6,7,8,9)）；验收通过率分母为已收货单量（status IN (5,6,7,8,9)），分子为验收通过（status IN (6,8,9)）。",
+      "tags": [
+        "funnel"
+      ],
+      "expected_tables": [
+        "dwd_return_apply"
+      ],
+      "actual_tables": [
+        "dwd_return_apply"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_return_apply"
+      ],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货仓库收货率 return_receive_rate\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货验收通过率 return_accept_rate\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\"]}",
+          "result_chars": 1939
+        }
+      ],
+      "latency_ms": 2920,
+      "total_tokens": 11135
+    },
+    {
+      "id": "S14",
+      "category": "sql",
+      "question": "统计 2026 年 11 月各区域 RMA 12 小时首响达标率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       COUNT(*) AS total_cnt,\n       SUM(CASE WHEN first_response_time IS NOT NULL\n                 AND (UNIX_TIMESTAMP(first_response_time) - UNIX_TIMESTAMP(submit_time)) <= 43200\n                THEN 1 ELSE 0 END) AS qualified_cnt,\n       SUM(CASE WHEN first_response_time IS NOT NULL\n                 AND (UNIX_TIMESTAMP(first_response_time) - UNIX_TIMESTAMP(submit_time)) <= 43200\n                THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS rma_12h_first_resp_rate\nFROM dwd_rma_base\nWHERE dt = (SELECT MAX(dt) FROM dwd_rma_base)\n  AND status NOT IN (1, 5)\n  AND submit_time >= '2026-11-01 00:00:00'\n  AND submit_time < '2026-12-01 00:00:00'\nGROUP BY region\nORDER BY region",
+      "gold_sql": "-- 最新快照分区 MAX(dt)；12小时首响达标率分母包含未首响单据\nSELECT\n    region,\n    SUM(\n        CASE\n            WHEN first_response_time IS NOT NULL\n             AND (UNIX_TIMESTAMP(first_response_time) - UNIX_TIMESTAMP(submit_time)) <= 43200\n            THEN 1 ELSE 0\n        END\n    ) * 1.0 / NULLIF(COUNT(*), 0) AS rma_12h_first_resp_rate\nFROM dwd_rma_base\nWHERE dt = (SELECT MAX(dt) FROM dwd_rma_base)\n  AND status NOT IN (1, 5)\n  AND submit_time >= '2026-11-01'\n  AND submit_time < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计 2026-11-01 ≤ submit_time < 2026-12-01 提交的 RMA 单，按 region 分组计算 RMA 12小时首响达标率；取 dwd_rma_base 最新快照分区 dt = (SELECT MAX(dt) FROM dwd_rma_base)，必加过滤 status NOT IN (1,5) 排除待提交与已废弃单据；分子为首响时间非空且 (first_response_time - submit_time) <= 43200 秒的单据数，分母为该区域内全部有效提交单据数（含未首响单据）。",
+      "tags": [
+        "snapshot",
+        "sla"
+      ],
+      "expected_tables": [
+        "dwd_rma_base"
+      ],
+      "actual_tables": [
+        "dwd_rma_base"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [
+        "dwd_rma_base",
+        "dwd_rma_task"
+      ],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"rma_12h_first_resp_rate\"}",
+          "result_chars": 404
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_rma_base\", \"dwd_rma_task\"]}",
+          "result_chars": 2368
+        }
+      ],
+      "latency_ms": 2439,
+      "total_tokens": 5577
+    },
+    {
+      "id": "F01",
+      "category": "followup",
+      "question": "上个月各区域的 IM 解决率是多少？ -> 只看海外",
+      "passed": false,
+      "failure_reason": "多余反问",
+      "generated_sql": "",
+      "gold_sql": "-- 追问只看海外：保留有效会话分母与上个月时间范围\nSELECT\n    region,\n    SUM(CASE WHEN user_msg_cnt > 0 AND is_transfer_human = 0 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN user_msg_cnt > 0 THEN 1 ELSE 0 END), 0) AS im_solve_rate\nFROM dwd_im_session\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\n  AND region = 'OVERSEAS'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "“海外”在 IM 会话表里没有直接字段，需要确认用哪个字段/取值来界定海外区域？",
+      "rule_summary": "",
+      "tags": [
+        "followup",
+        "filter_narrow"
+      ],
+      "expected_tables": [
+        "dwd_im_session"
+      ],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 0,
+      "tool_rounds": 0,
+      "tool_calls_count": 0,
+      "tool_trace": [],
+      "latency_ms": 0,
+      "total_tokens": 0
+    },
+    {
+      "id": "F02",
+      "category": "followup",
+      "question": "统计 2026 年 11 月智能工单的好评率，按国内和海外分开看 -> 改成只看国内",
+      "passed": false,
+      "failure_reason": "结果不一致",
+      "generated_sql": "SELECT\n    region,\n    SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(COUNT(*), 0) AS ai_csat_rate\nFROM dwd_ticket_base\nWHERE create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status = 'AI_SOLVED'\n  AND csat_score BETWEEN 1 AND 5\n  AND region = '国内'\n  AND eval_date >= '2026-11-01'\n  AND eval_date < '2026-12-01'\nGROUP BY region",
+      "gold_sql": "-- 追问只看国内：严格保留评价提交日 eval_date 与工单必加过滤\nSELECT\n    region,\n    SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(COUNT(*), 0) AS ai_csat_rate\nFROM dwd_ticket_base\nWHERE create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status = 'AI_SOLVED'\n  AND csat_score BETWEEN 1 AND 5\n  AND eval_date >= '2026-11-01'\n  AND eval_date < '2026-12-01'\n  AND region = 'CN'\nGROUP BY region\n",
+      "detail": "标准结果 ['region', 'ai_csat_rate']: [('CN', 1)]\n生成结果 ['region', 'ai_csat_rate']: []",
+      "clarify_question": "",
+      "rule_summary": "智能工单 AI 好评率：统计 2026-11-01 ≤ 评价提交日 < 2026-12-01，仅国内（region='国内'），过滤 create_role='user'、scenario<>'bad_review'、ai_status='AI_SOLVED'、csat_score 在 1-5 之间；好评定义为 csat_score IN (4,5)，分母为有效评价数。",
+      "tags": [
+        "followup",
+        "date_axis"
+      ],
+      "expected_tables": [
+        "dwd_ticket_base"
+      ],
+      "actual_tables": [
+        "dwd_ticket_base"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [],
+      "llm_calls": 1,
+      "tool_rounds": 0,
+      "tool_calls_count": 0,
+      "tool_trace": [],
+      "latency_ms": 1638,
+      "total_tokens": 2266
+    },
+    {
+      "id": "F03",
+      "category": "followup",
+      "question": "拉一下 2026 年 11 月各区域退货申请的审核通过率、客户寄回率和总退款金额 -> 去掉总退款金额，只保留审核通过率和客户寄回率",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT\n    a.region,\n    SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,\n    SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status IN (4, 5, 6, 7, 8, 9) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN a.audit_time IS NOT NULL AND a.status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate\nFROM dwd_return_apply a\nWHERE a.delete_flag = 0\n  AND a.apply_time >= '2026-11-01'\n  AND a.apply_time < '2026-12-01'\nGROUP BY a.region",
+      "gold_sql": "-- 追问去掉总退款金额：单表计算审核通过率与客户寄回率，保持漏斗逐级分母\nSELECT\n    region,\n    SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN audit_time IS NOT NULL AND status IN (2, 3, 4, 5, 6, 7, 8) THEN 1 ELSE 0 END), 0) AS audit_pass_rate,\n    SUM(CASE WHEN audit_time IS NOT NULL AND status IN (4, 5, 6, 7, 8, 9) THEN 1 ELSE 0 END) * 1.0\n        / NULLIF(SUM(CASE WHEN audit_time IS NOT NULL AND status <> 3 THEN 1 ELSE 0 END), 0) AS customer_ship_rate\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time >= '2026-11-01'\n  AND apply_time < '2026-12-01'\nGROUP BY region\n",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "2026-11 自然月（apply_time 左闭右开 [2026-11-01, 2026-12-01)）按区域统计退货申请审核通过率与客户寄回率；仅保留 delete_flag=0 的申请；审核通过率分母为已审核申请（audit_time 非空且 status<>3），分子为审核通过（audit_time 非空且 status<>3）；客户寄回率分母为审核通过单，分子为已寄回（status IN (4,5,6,7,8,9)）。已移除退款金额及退货单关联。",
+      "tags": [
+        "followup",
+        "prune_metric"
+      ],
+      "expected_tables": [
+        "dwd_return_apply"
+      ],
+      "actual_tables": [
+        "dwd_return_apply"
+      ],
+      "table_recall": 1.0,
+      "inspected_tables": [],
+      "llm_calls": 1,
+      "tool_rounds": 0,
+      "tool_calls_count": 0,
+      "tool_trace": [],
+      "latency_ms": 1591,
+      "total_tokens": 2660
+    },
+    {
+      "id": "C01",
+      "category": "clarify",
+      "question": "上个月的解决率是多少？",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT region,\n       SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) AS ai_solved_cnt,\n       SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END) AS ai_routed_cnt,\n       SUM(CASE WHEN ai_status = 'AI_SOLVED' THEN 1 ELSE 0 END) * 1.0\n         / NULLIF(SUM(CASE WHEN ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED') THEN 1 ELSE 0 END), 0) AS ticket_ai_solve_rate\nFROM dwd_ticket_base\nWHERE dt >= '2026-11-01'\n  AND dt < '2026-12-01'\n  AND create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status IN ('AI_ROUTED', 'AI_HANDOFF', 'AI_SOLVED')\nGROUP BY region",
+      "gold_sql": "",
+      "detail": "",
+      "clarify_question": "你要查哪种解决率？\n\n可以直接点选，也可以打字回复。\n可选项：\n- 智能 IM 解决率\n- 智能工单 AI 解决率\n> ",
+      "rule_summary": "统计 2026-11-01 ≤ dt < 2026-12-01 创建的智能工单，按 region 分组；过滤 create_role='user'、scenario<>'bad_review'、ai_status IN ('AI_ROUTED','AI_HANDOFF','AI_SOLVED')；解决率 = AI_SOLVED 工单数 / 分流给 AI 的工单数（分母排除 NO_AI 与 NULL）。",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 4,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"解决率\"}",
+          "result_chars": 2220
+        },
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"ticket_ai_solve_rate\"}",
+          "result_chars": 471
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_base\"]}",
+          "result_chars": 1900
+        }
+      ],
+      "latency_ms": 3608,
+      "total_tokens": 9837
+    },
+    {
+      "id": "C02",
+      "category": "clarify",
+      "question": "帮我查下 2026 年 11 月退货单数量",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "SELECT COUNT(DISTINCT apply_id) AS return_apply_cnt\nFROM dwd_return_apply\nWHERE delete_flag = 0\n  AND apply_time >= '2026-11-01 00:00:00'\n  AND apply_time < '2026-12-01 00:00:00'",
+      "gold_sql": "",
+      "detail": "",
+      "clarify_question": "“退货单数量”要按哪个口径统计？\n\n可以直接点选，也可以打字回复。\n可选项：\n- 退货申请单数量（dwd_return_apply，apply_id 粒度，按 apply_time 统计）\n- 退货订单数量（dwd_return_order，return_order_id 粒度，按 created_at 统计）\n> ",
+      "rule_summary": "统计 2026-11-01 ≤ apply_time < 2026-12-01 的退货申请单量，按 apply_id 计数（表粒度即 apply_id，无重复），并排除软删除记录 delete_flag = 0。",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 4,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"退货单\"}",
+          "result_chars": 911
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\", \"dwd_return_order\"]}",
+          "result_chars": 2762
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_apply\"]}",
+          "result_chars": 1939
+        }
+      ],
+      "latency_ms": 3769,
+      "total_tokens": 10355
+    },
+    {
+      "id": "C03",
+      "category": "clarify",
+      "question": "上个月的好评率是多少？",
+      "passed": false,
+      "failure_reason": "未触发反问",
+      "generated_sql": "SELECT SUM(CASE WHEN csat_score IN (4, 5) THEN 1 ELSE 0 END) * 1.0 / NULLIF(COUNT(*), 0) AS ticket_ai_csat_rate\nFROM dwd_ticket_base\nWHERE eval_date >= '2026-11-01'\n  AND eval_date < '2026-12-01'\n  AND create_role = 'user'\n  AND scenario <> 'bad_review'\n  AND ai_status = 'AI_SOLVED'\n  AND csat_score BETWEEN 1 AND 5",
+      "gold_sql": "",
+      "detail": "",
+      "clarify_question": "",
+      "rule_summary": "统计上个月（2026-11-01 ≤ eval_date < 2026-12-01）智能工单 AI 好评率：仅统计用户创建（create_role='user'）、非差评专项（scenario<>'bad_review'）、AI 独立解决（ai_status='AI_SOLVED'）且 csat_score 在 1~5 的已评价工单，好评定义为 csat_score IN (4,5)，按评价提交日期 eval_date 过滤时间。",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"好评率\"}",
+          "result_chars": 415
+        },
+        {
+          "round": 2,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_ticket_base\"]}",
+          "result_chars": 1900
+        }
+      ],
+      "latency_ms": 2896,
+      "total_tokens": 6999
+    },
+    {
+      "id": "U01",
+      "category": "refusal",
+      "question": "统计上个月客服排班的在线工时和休息时长",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "",
+      "gold_sql": "",
+      "detail": "当前数仓中没有客服排班、坐席在线工时或休息时长的数据表，也没有相关指标。已登记的 8 张表只覆盖 AI 智能客服会话与工单（dwd_im_session、dwd_ticket_base、dwd_ticket_reply）、售后退货（dwd_return_apply、dwd_return_order）、售后 RMA（dwd_rma_base、dwd_rma_task）和售后催单（dwd_reminder_record），这些表都不包含排班、在线状态或休息时长字段。",
+      "clarify_question": "",
+      "rule_summary": "",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"客服 排班 工时\"}",
+          "result_chars": 835
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"排班\"}",
+          "result_chars": 1048
+        }
+      ],
+      "latency_ms": 2635,
+      "total_tokens": 4860
+    },
+    {
+      "id": "U02",
+      "category": "refusal",
+      "question": "按商品 SKU 统计上个月的退货退款金额",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "",
+      "gold_sql": "",
+      "detail": "已确认「退货总退款金额」口径（SUM(dwd_return_order.refund_amount)，按 refund_time 统计，需 a.delete_flag=0、o.refund_failed=0、o.refund_time IS NOT NULL，且 dwd_return_order 需按 apply_id 取最新一条去重），但当前数仓中 dwd_return_apply 与 dwd_return_order 均无商品 SKU 字段，也没有退货申请/退货订单与商品明细的关联表，无法按 SKU 拆分退款金额。",
+      "clarify_question": "",
+      "rule_summary": "",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 3,
+      "tool_rounds": 2,
+      "tool_calls_count": 3,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "get_metric_definition",
+          "arguments": "{\"query\": \"退货总退款金额\"}",
+          "result_chars": 2222
+        },
+        {
+          "round": 1,
+          "name": "get_table_details",
+          "arguments": "{\"table_names\": [\"dwd_return_order\", \"dwd_return_apply\"]}",
+          "result_chars": 2762
+        },
+        {
+          "round": 2,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"SKU 商品 退货\", \"limit\": 10}",
+          "result_chars": 917
+        }
+      ],
+      "latency_ms": 2990,
+      "total_tokens": 10998
+    },
+    {
+      "id": "U03",
+      "category": "refusal",
+      "question": "统计上个月各仓库的备件库存周转天数",
+      "passed": true,
+      "failure_reason": null,
+      "generated_sql": "",
+      "gold_sql": "",
+      "detail": "当前数仓仅登记 AI 智能客服、售后退货、售后 RMA、售后催单 4 个业务域共 8 张表，没有任何备件库存、仓库库存余额或出入库流水类数据，也没有库存周转天数相关指标，无法计算上个月各仓库的备件库存周转天数。",
+      "clarify_question": "",
+      "rule_summary": "",
+      "tags": [],
+      "expected_tables": [],
+      "actual_tables": [],
+      "table_recall": 0.0,
+      "inspected_tables": [],
+      "llm_calls": 2,
+      "tool_rounds": 1,
+      "tool_calls_count": 2,
+      "tool_trace": [
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"备件 库存 周转\"}",
+          "result_chars": 1054
+        },
+        {
+          "round": 1,
+          "name": "search_catalog",
+          "arguments": "{\"keyword\": \"仓库 库存\"}",
+          "result_chars": 299
+        }
+      ],
+      "latency_ms": 2218,
+      "total_tokens": 4513
+    }
+  ]
+}

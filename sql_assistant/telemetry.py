@@ -1,4 +1,4 @@
-"""Local JSONL telemetry store for request latency, tokens, routing, and redline health."""
+"""Local JSONL telemetry store for request latency, tokens, tool calls and risk decisions."""
 import json
 import sys
 import threading
@@ -31,13 +31,13 @@ class TraceStore:
             "terminal": str(entry.get("terminal") or ""),
             "status": str(entry.get("status") or ""),
             "query_type": str(entry.get("query_type") or ""),
-            "routed_tables": list(entry.get("routed_tables") or []),
-            "total_tables": int(entry.get("total_tables") or 0),
+            "inspected_tables": list(entry.get("inspected_tables") or []),
+            "tool_rounds": int(entry.get("tool_rounds") or 0),
+            "tool_calls_count": int(entry.get("tool_calls_count") or 0),
+            "risk": entry.get("risk", ""),
+            "reason": entry.get("reason", ""),
             "tables_used": list(entry.get("tables_used") or []),
             "metrics_used": list(entry.get("metrics_used") or []),
-            "initial_redline_count": int(entry.get("initial_redline_count") or 0),
-            "final_redline_count": int(entry.get("final_redline_count") or 0),
-            "repair_rounds": int(entry.get("repair_rounds") or 0),
             "clarify_rounds": int(entry.get("clarify_rounds") or 0),
             "llm_calls": int(entry.get("llm_calls") or 0),
             "latency_ms": int(entry.get("latency_ms") or 0),
@@ -101,11 +101,6 @@ def summarize_traces(records):
             ok_records.append(item)
 
     ok_count = len(ok_records)
-    first_clean = sum(1 for item in ok_records if int(item.get("initial_redline_count") or 0) == 0)
-    final_clean = sum(1 for item in ok_records if int(item.get("final_redline_count") or 0) == 0)
-    repaired_attempts = [item for item in ok_records if int(item.get("repair_rounds") or 0) > 0]
-    repaired_fixed = sum(1 for item in repaired_attempts if int(item.get("final_redline_count") or 0) == 0)
-
     latencies = sorted(int(item.get("latency_ms") or 0) for item in records if int(item.get("latency_ms") or 0) > 0)
     total_tokens = sum(int(item.get("total_tokens") or 0) for item in records)
 
@@ -113,11 +108,8 @@ def summarize_traces(records):
         "total_requests": total,
         "status_breakdown": status_breakdown,
         "ok_count": ok_count,
-        "first_pass_redline_clean_rate": (first_clean / ok_count) if ok_count else 0.0,
-        "final_redline_clean_rate": (final_clean / ok_count) if ok_count else 0.0,
-        "repair_attempts": len(repaired_attempts),
-        "repair_fixed": repaired_fixed,
-        "repair_fix_rate": (repaired_fixed / len(repaired_attempts)) if repaired_attempts else 0.0,
+        "blocked_count": status_breakdown.get("blocked", 0),
+        "tool_calls_count": sum(int(item.get("tool_calls_count") or 0) for item in records),
         "p50_latency_ms": _percentile(latencies, 0.50),
         "p95_latency_ms": _percentile(latencies, 0.95),
         "total_tokens": total_tokens,
@@ -128,8 +120,7 @@ def format_summary(summary):
     lines = [
         f"总请求数：{summary['total_requests']} | 成功生成 SQL：{summary['ok_count']}",
         f"状态分布：{summary['status_breakdown']}",
-        f"首次红线零触发率：{summary['first_pass_redline_clean_rate']:.1%} | 最终红线零触发率：{summary['final_redline_clean_rate']:.1%}",
-        f"自动返工次数：{summary['repair_attempts']} | 返工修复成功：{summary['repair_fixed']} ({summary['repair_fix_rate']:.1%})",
+        f"风险暂停：{summary['blocked_count']} | 工具调用：{summary['tool_calls_count']}",
         f"延迟 P50 / P95：{summary['p50_latency_ms']} ms / {summary['p95_latency_ms']} ms",
         f"累计 Token 消耗：{summary['total_tokens']}",
     ]

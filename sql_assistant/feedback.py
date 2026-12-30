@@ -1,12 +1,10 @@
-"""Feedback persistence and bad-case / few-shot flywheel for SQL generation."""
+"""Feedback persistence and bad-case export for SQL generation."""
 import argparse
 import json
 import sys
 import threading
 from datetime import datetime
 from pathlib import Path
-
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -175,60 +173,15 @@ class FeedbackStore:
         )
         return len(badcases)
 
-    def promote_to_fewshot(self, trace_id, examples_path=None):
-        tid = str(trace_id or "").strip()
-        if not tid:
-            return False
-        candidate = None
-        for item in self.merged_records():
-            if item.get("trace_id") == tid:
-                candidate = item
-                break
-        if candidate is None:
-            return False
-        sql = (candidate.get("corrected_sql") or candidate.get("sql") or "").strip()
-        question = (candidate.get("question") or "").strip()
-        if not question or not sql:
-            return False
-        if candidate.get("rating") != "up" and not (candidate.get("corrected_sql") or "").strip():
-            return False
-
-        target = Path(examples_path) if examples_path else ROOT / "prompts" / "few_shot_examples.yaml"
-        data = {}
-        if target.is_file():
-            data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
-        examples = list(data.get("examples") or [])
-        for existing in examples:
-            if (existing.get("question") or "").strip() == question or (existing.get("sql") or "").strip() == sql:
-                return False
-
-        examples.append(
-            {
-                "title": f"线上验证沉淀（{tid}）",
-                "question": question,
-                "query_type": "metric",
-                "rule_summary": (candidate.get("rule_summary") or candidate.get("note") or "线上验证通过").strip(),
-                "sql": sql,
-            }
-        )
-        data["examples"] = examples
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            yaml.safe_dump(data, allow_unicode=True, sort_keys=False, default_flow_style=False),
-            encoding="utf-8",
-        )
-        return True
-
 
 def default_feedback_store():
     return FeedbackStore(ROOT / "data" / "feedback")
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="反馈闭环统计、Bad Case 导出与范例沉淀")
+    parser = argparse.ArgumentParser(description="反馈统计与负例导出")
     parser.add_argument("--stats", action="store_true", help="查看线上满意度与修正统计")
     parser.add_argument("--export-badcases", metavar="PATH", help="导出差评样本到 JSON 文件")
-    parser.add_argument("--promote-fewshot", metavar="TRACE_ID", help="将高赞或人工修正 SQL 沉淀为 Few-Shot 范例")
     args = parser.parse_args(argv)
 
     store = default_feedback_store()
@@ -236,11 +189,6 @@ def main(argv=None):
         count = store.export_badcases(args.export_badcases)
         print(f"已导出 {count} 条待改进样本到 {args.export_badcases}")
         return 0
-    if args.promote_fewshot:
-        ok = store.promote_to_fewshot(args.promote_fewshot)
-        print("已沉淀到 prompts/few_shot_examples.yaml" if ok else "未沉淀（找不到对应记录、未验证或已存在重复范例）")
-        return 0 if ok else 1
-
     st = store.stats()
     print(
         f"反馈总计：{st['total']} | 👍 准确可用：{st['up']} | 👎 有误待修正：{st['down']} | "

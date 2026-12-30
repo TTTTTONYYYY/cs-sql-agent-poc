@@ -1,8 +1,7 @@
-"""Read-only metadata inspection and static SQL redline tools for Function Calling."""
+"""Read-only metadata inspection tools for Function Calling."""
 import json
 
 from .loader import _format_joins, _format_metrics, _format_tables
-from .redline_checker import check_sql_redlines as run_redline_check
 from .retriever import _expand_tokens, _metric_text, _score_overlap, _table_text, _tokenize
 
 AGENT_TOOLS = [
@@ -12,7 +11,7 @@ AGENT_TOOLS = [
             "name": "search_catalog",
             "description": (
                 "按关键词检索数仓元数据的表目录与指标概览（只返回表名、业务域、表含义和粒度，不返回字段细节）。"
-                "用于不确定该查哪张表、有哪些相关表或指标时。"
+                "用于比较候选业务对象与口径。单个命中不能证明用户意图唯一。"
             ),
             "parameters": {
                 "type": "object",
@@ -44,7 +43,7 @@ AGENT_TOOLS = [
                     "table_names": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "需要查看完整结构的精确表名列表，例如 ['dwd_return_apply', 'dwd_return_order']。",
+                        "description": "核实字段、枚举、过滤值或关联条件时使用，尤其是追问修改过滤条件时。传入精确表名列表，例如 ['dwd_return_apply', 'dwd_return_order']。",
                     }
                 },
                 "required": ["table_names"],
@@ -63,30 +62,10 @@ AGENT_TOOLS = [
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "指标名称、指标 ID 或业务关键词（如 '解决率'、'im_solve_rate'、'净闭环时长'）。留空则列出全部指标索引。",
+                        "description": "精确 ID 返回单条口径。也可传指标名称或业务关键词（如 '解决率'、'im_solve_rate'、'净闭环时长'）。留空则列出全部指标索引。",
                     }
                 },
                 "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "check_sql_redlines",
-            "description": (
-                "对已编写的 SQL 草稿执行本地静态红线扫描（只读限制、写/DDL 拦截、1:N 假去重、耗时字段填 0、必加过滤遗漏、表/字段幻觉、语法检查）。"
-                "生成最终 status='ok' 输出前务必调用本工具自检。"
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "sql": {
-                        "type": "string",
-                        "description": "待检查的完整 SQL 语句。",
-                    }
-                },
-                "required": ["sql"],
             },
         },
     },
@@ -113,10 +92,7 @@ def _compact_directory(bundle):
 
 def _search_catalog(args, bundle):
     keyword = str(args.get("keyword") or "").strip()
-    try:
-        limit = max(1, min(20, int(args.get("limit") or 8)))
-    except (TypeError, ValueError):
-        limit = 8
+    limit = max(1, min(20, args.get("limit", 8)))
 
     all_tables = bundle.get("tables") or {}
     all_metrics = bundle.get("metrics") or []
@@ -155,7 +131,7 @@ def _search_catalog(args, bundle):
     if not table_hits and not metric_hits:
         return (
             f"未检索到与「{keyword}」直接匹配的元数据表或官方指标。"
-            "如果用户所需业务对象不在下方全量目录中，请勿编造表或字段，可直接返回 status='unsupported'。\n\n"
+            "如果用户所需业务对象不在下方全量目录中，请勿编造表或字段，可换用同义词查询。\n\n"
             + _compact_directory(bundle)
         )
 
@@ -181,13 +157,8 @@ def _search_catalog(args, bundle):
 
 
 def _get_table_details(args, bundle):
-    raw_names = args.get("table_names")
-    if isinstance(raw_names, str):
-        requested = [item.strip() for item in raw_names.split(",") if item.strip()]
-    elif isinstance(raw_names, list):
-        requested = [str(item).strip() for item in raw_names if str(item).strip()]
-    else:
-        requested = []
+    raw_names = args["table_names"]
+    requested = [item.strip() for item in raw_names]
 
     if not requested:
         return "参数错误：请提供至少一个表名（table_names）。", {"inspected_tables": []}
@@ -207,7 +178,7 @@ def _get_table_details(args, bundle):
     if not matched:
         return (
             f"未找到以下表：{', '.join(missing)}。请先用 `search_catalog` 确认真实表名；"
-            "若确认元数据结构缺失，请返回 status='unsupported'。",
+            "请核对所需元数据是否存在。",
             {"inspected_tables": []},
         )
 
@@ -255,7 +226,11 @@ def _get_metric_definition(args, bundle):
             )
         return "\n".join(lines)
 
-    q_lower = query.lower()
+    q_lower = query.casefold()
+    for metric in all_metrics:
+        if metric["id"].strip().casefold() == q_lower:
+            return _metric_details([metric], bundle)
+
     query_tokens = _expand_tokens(query)
     scored = []
     for idx, metric in enumerate(all_metrics):
@@ -263,9 +238,7 @@ def _get_metric_definition(args, bundle):
         mname = str(metric.get("name") or "")
         doc_tokens = _tokenize(_metric_text(metric))
         score = _score_overlap(query_tokens, doc_tokens, exact_text=mname, query_text=query)
-        if mid and mid.lower() == q_lower:
-            score += 20.0
-        elif mid and mid.lower() in q_lower:
+        if mid and mid.lower() in q_lower:
             score += 8.0
         if mname and mname.lower() == q_lower:
             score += 20.0
@@ -281,22 +254,24 @@ def _get_metric_definition(args, bundle):
         )
 
     matched = [item[2] for item in scored[:6]]
-    return _format_metrics(matched)
+    return _metric_details(matched, bundle)
 
 
-def _check_sql_redlines(args, bundle):
-    sql = str(args.get("sql") or "")
-    violations, warnings = run_redline_check(
-        sql,
-        joins=bundle.get("joins") or [],
-        tables=bundle.get("tables") or {},
-    )
-    payload = {
-        "passed": len(violations) == 0,
-        "violations": violations,
-        "warnings": warnings,
-    }
-    return json.dumps(payload, ensure_ascii=False)
+def _metric_details(metrics, bundle):
+    sections = [_format_metrics(metrics)]
+    for metric in metrics:
+        deps = set(metric.get("dependent_tables") or [])
+        if len(deps) < 2:
+            continue
+        rules = [
+            item for item in bundle.get("joins", [])
+            if {item["left_table"], item["right_table"]} <= deps
+        ]
+        if rules:
+            sections.append(_format_joins(rules))
+        else:
+            sections.append(f"{metric['id']} 未登记依赖表间的关联规则，请核实后再使用。")
+    return "\n\n".join(sections)
 
 
 def execute_tool(name, raw_arguments, bundle):
@@ -313,11 +288,21 @@ def execute_tool(name, raw_arguments, bundle):
             return "工具参数必须是 JSON 对象。", {}
 
     if name == "search_catalog":
+        if not isinstance(args.get("keyword"), str):
+            return "参数错误：keyword 必须是字符串，空字符串表示列出目录。", {}
+
+        if "limit" in args and type(args["limit"]) is not int:
+            return "参数错误：limit 必须是整数。", {}
         return _search_catalog(args, bundle), {}
     if name == "get_table_details":
+        names = args.get("table_names")
+        if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
+            return "参数错误：table_names 必须是表名数组。", {}
+
         return _get_table_details(args, bundle)
     if name == "get_metric_definition":
+        if not isinstance(args.get("query"), str):
+            return "参数错误：query 必须是指标 ID、关键词或空字符串。", {}
+
         return _get_metric_definition(args, bundle), {}
-    if name == "check_sql_redlines":
-        return _check_sql_redlines(args, bundle), {}
-    return f"未知工具 `{name}`。可用工具：search_catalog、get_table_details、get_metric_definition、check_sql_redlines。", {}
+    return f"未知工具 `{name}`。可用工具：search_catalog、get_table_details、get_metric_definition。", {}

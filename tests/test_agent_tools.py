@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from sql_assistant.generator import UnsupportedRequest, generate_sql  # noqa: E402
+from sql_assistant.generator import BlockedDraft, UnsupportedRequest, generate_sql  # noqa: E402
 from sql_assistant.graph import invoke_sql_graph  # noqa: E402
 from sql_assistant.llm import complete_with_meta  # noqa: E402
 from sql_assistant.loader import inspect_prompt, load_bundle  # noqa: E402
@@ -24,7 +24,7 @@ OK_SQL = (
     "WHERE dt >= '2026-11-01' AND dt < '2026-12-01' "
     "GROUP BY region"
 )
-VIOLATING_SQL = "SELECT AVG(COALESCE(audit_time, 0)) FROM dwd_return_apply"
+VIOLATING_SQL = "SELECT 1; DROP TABLE t"
 
 
 def ok_json(sql=OK_SQL, summary="按 dt 统计 2026-11 月各区域 IM 解决率"):
@@ -100,7 +100,7 @@ class AgentToolsTests(unittest.TestCase):
         self.assertIn("1:N", text)
         self.assertIn("nonexistent_table", text)
 
-    def test_get_metric_definition_and_redlines_and_errors(self):
+    def test_get_metric_definition_and_errors(self):
         metric_text, _ = execute_tool(
             "get_metric_definition",
             json.dumps({"query": "im_solve_rate"}),
@@ -108,13 +108,15 @@ class AgentToolsTests(unittest.TestCase):
         )
         self.assertIn("is_transfer_human", metric_text)
 
-        clean_json, _ = execute_tool("check_sql_redlines", json.dumps({"sql": OK_SQL}), self.bundle)
-        self.assertTrue(json.loads(clean_json)["passed"])
-
-        bad_json, _ = execute_tool("check_sql_redlines", json.dumps({"sql": VIOLATING_SQL}), self.bundle)
-        bad_payload = json.loads(bad_json)
-        self.assertFalse(bad_payload["passed"])
-        self.assertGreaterEqual(len(bad_payload["violations"]), 2)
+        self.assertNotIn("ticket_ai_solve_rate", metric_text)
+        self.assertEqual(len(AGENT_TOOLS), 3)
+        details, _ = execute_tool("get_metric_definition", {"query": " REMINDER_AVG_RESPONSE_HOURS "}, self.bundle)
+        self.assertIn("reminder_id", details)
+        self.assertIn("dwd_ticket_reply", details)
+        self.assertIn("1:N", details)
+        self.assertEqual(details.count("ID:"), 1)
+        invalid, _ = execute_tool("check_sql_redlines", {}, self.bundle)
+        self.assertIn("未知工具", invalid)
 
         bad_args, _ = execute_tool("search_catalog", "{not-json", self.bundle)
         self.assertIn("JSON 解析失败", bad_args)
@@ -123,9 +125,9 @@ class AgentToolsTests(unittest.TestCase):
         self.assertIn("未知工具", unknown_tool)
 
     def test_slim_agent_prompt_omits_full_columns(self):
-        prompt = inspect_prompt(today=AS_OF, engine="agent")
+        prompt = inspect_prompt(today=AS_OF)
         self.assertIn("元数据目录概览", prompt)
-        self.assertIn("check_sql_redlines", prompt)
+        self.assertNotIn("check_sql_redlines", prompt)
         self.assertNotIn("## 元数据表结构（tables.yaml）", prompt)
 
     def test_llm_complete_with_meta_handles_tools_and_null_content(self):
@@ -222,11 +224,11 @@ class AgentToolsTests(unittest.TestCase):
                     "content": "",
                     "tool_calls": [
                         {
-                            "id": "call_check",
+                            "id": "call_catalog",
                             "type": "function",
                             "function": {
-                                "name": "check_sql_redlines",
-                                "arguments": json.dumps({"sql": OK_SQL}),
+                                "name": "search_catalog",
+                                "arguments": json.dumps({"keyword": "IM"}),
                             },
                         }
                     ],
@@ -238,15 +240,12 @@ class AgentToolsTests(unittest.TestCase):
             "上个月各区域的 IM 解决率是多少？",
             today=AS_OF,
             bundle=self.bundle,
-            engine="agent",
-            agent_complete_fn=script,
+            complete_fn=script,
         )
-        self.assertEqual(result["engine"], "agent")
         self.assertEqual(result["tool_rounds"], 2)
         self.assertEqual(result["tool_calls_count"], 3)
         self.assertEqual(result["llm_calls"], 3)
-        self.assertEqual(result["routed_tables"], ["dwd_im_session"])
-        self.assertEqual(result["redline_alerts"], [])
+        self.assertEqual(result["inspected_tables"], ["dwd_im_session"])
         second_call_roles = [m["role"] for m in script.seen[1]["messages"]]
         self.assertEqual(second_call_roles.count("tool"), 2)
 
@@ -269,9 +268,8 @@ class AgentToolsTests(unittest.TestCase):
             "上个月各区域的 IM 解决率是多少？",
             today=AS_OF,
             bundle=self.bundle,
-            engine="agent",
             max_tool_rounds=2,
-            agent_complete_fn=script,
+            complete_fn=script,
         )
         self.assertEqual(result["tool_rounds"], 2)
         self.assertTrue(script.seen[0]["has_tools"])
@@ -279,24 +277,11 @@ class AgentToolsTests(unittest.TestCase):
         self.assertFalse(script.seen[2]["has_tools"])
 
     def test_agent_clarify_unsupported_bot_turns_and_safety_net(self):
-        # 1) Safety net catches violations even when agent skips check_sql_redlines
-        safety_script = ScriptAgentModel(
-            [
-                {"content": ok_json(sql=VIOLATING_SQL), "tool_calls": []},
-                {"content": ok_json(sql=OK_SQL), "tool_calls": []},
-            ]
-        )
-        repaired = generate_sql(
-            "修复验证",
-            today=AS_OF,
-            bundle=self.bundle,
-            engine="agent",
-            max_repair_rounds=1,
-            agent_complete_fn=safety_script,
-        )
-        self.assertEqual(repaired["repair_rounds"], 1)
-        self.assertEqual(repaired["redline_alerts"], [])
-        self.assertFalse(safety_script.seen[1]["has_tools"])
+        safety_script = ScriptAgentModel([{"content": ok_json(sql=VIOLATING_SQL)}])
+        with self.assertRaises(BlockedDraft) as blocked:
+            generate_sql("风险验证", today=AS_OF, bundle=self.bundle, complete_fn=safety_script)
+        self.assertNotIn("sql", blocked.exception.payload)
+        self.assertEqual(len(safety_script.seen), 1)
 
         # 2) Clarify path
         clarify_script = ScriptAgentModel(
@@ -319,8 +304,7 @@ class AgentToolsTests(unittest.TestCase):
             today=AS_OF,
             clarify_fn=lambda _q: "智能 IM 解决率",
             bundle=self.bundle,
-            engine="agent",
-            agent_complete_fn=clarify_script,
+            complete_fn=clarify_script,
         )
         self.assertEqual(clarified["clarification_rounds"], 1)
 
@@ -355,8 +339,7 @@ class AgentToolsTests(unittest.TestCase):
                 "查客服排班在线时长",
                 today=AS_OF,
                 bundle=self.bundle,
-                engine="agent",
-                agent_complete_fn=refusal_script,
+                complete_fn=refusal_script,
             )
         self.assertEqual(ctx.exception.payload["tool_calls_count"], 1)
         self.assertEqual(ctx.exception.payload["llm_calls"], 2)
@@ -384,8 +367,7 @@ class AgentToolsTests(unittest.TestCase):
             {"mode": "bot", "incoming_text": "上个月各区域 IM 解决率"},
             bundle=self.bundle,
             today=AS_OF,
-            engine="agent",
-            agent_complete_fn=bot_script,
+            complete_fn=bot_script,
         )
         self.assertEqual([t["role"] for t in final["turns"]], ["user", "assistant"])
         self.assertNotIn("tool_calls", final["turns"][1])
